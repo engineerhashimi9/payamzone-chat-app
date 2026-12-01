@@ -249,7 +249,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                                         ],
                                       ),
                                       child: Image.asset(
-                                        'images/logo.png',
+                                        'images/logo-lg.png',
                                         fit: BoxFit.contain,
                                       ),
                                     ),

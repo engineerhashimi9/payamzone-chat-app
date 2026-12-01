@@ -32,10 +32,7 @@ class _MainShellScreenState extends State<MainShellScreen>
     WidgetsBinding.instance.addObserver(this);
 
     _pages = [
-      ChatListScreen(
-        showAppBar: false,
-        onOpenContacts: () => _selectTab(1),
-      ),
+      ChatListScreen(showAppBar: false, onOpenContacts: () => _selectTab(1)),
       const ContactScreen(showAppBar: false),
       ProfileScreen(onOpenSettings: () => _selectTab(3)),
       const SettingsScreen(showAppBar: false),
@@ -177,8 +174,7 @@ class _LiveStatusBadge extends StatelessWidget {
         isSocketConnected: data.isSocketConnected,
       ),
       builder: (context, status, _) {
-        final isOnline =
-            status.hasInternet == true && status.isSocketConnected;
+        final isOnline = status.hasInternet == true && status.isSocketConnected;
         final isOffline = status.hasInternet == false;
         final badgeColor = isOffline
             ? const Color(0xFFEF4444)

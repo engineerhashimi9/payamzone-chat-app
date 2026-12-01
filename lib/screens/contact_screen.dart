@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:provider/provider.dart';
 
+import '../components/app_search_bar.dart';
+import '../components/empty_state_view.dart';
+import '../components/gradient_avatar.dart';
 import '../database/chat_data.dart';
 import '../theme/app_theme.dart';
 
@@ -24,9 +27,7 @@ class _ContactScreenState extends State<ContactScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-
     if (_refreshStarted) return;
-
     _refreshStarted = true;
     _refreshContacts();
   }
@@ -50,30 +51,32 @@ class _ContactScreenState extends State<ContactScreen> {
       await chatData.syncContacts();
     } catch (error) {
       debugPrint('Refreshing contacts failed: $error');
-
       if (!mounted) return;
-
-      setState(() {
-        _loadError = 'Unable to refresh contacts.';
-      });
+      setState(() => _loadError = 'Unable to refresh contacts.');
     } finally {
       if (mounted) {
-        setState(() {
-          _isRefreshing = false;
-        });
+        setState(() => _isRefreshing = false);
       }
     }
   }
 
   Future<void> _createContact() async {
-    final result =
+    final created =
         await Navigator.pushNamed(context, '/create_contact') as bool?;
+    if (!mounted || created != true) return;
+    await context.read<ChatData>().syncContacts();
+  }
 
-    if (!mounted) return;
-
-    if (result == true) {
-      await context.read<ChatData>().syncContacts();
-    }
+  List<Map<String, dynamic>> _filterContacts(
+    List<Map<String, dynamic>> allContacts,
+    String query,
+  ) {
+    if (query.isEmpty) return allContacts;
+    return allContacts.where((contact) {
+      final name = (contact['name'] ?? '').toString().toLowerCase();
+      final email = (contact['email'] ?? '').toString().toLowerCase();
+      return name.contains(query) || email.contains(query);
+    }).toList();
   }
 
   @override
@@ -83,13 +86,7 @@ class _ContactScreenState extends State<ContactScreen> {
       (data) => data.contacts,
     );
     final query = _searchQuery.trim().toLowerCase();
-    final contacts = query.isEmpty
-        ? allContacts
-        : allContacts.where((contact) {
-            final name = (contact['name'] ?? '').toString().toLowerCase();
-            final email = (contact['email'] ?? '').toString().toLowerCase();
-            return name.contains(query) || email.contains(query);
-          }).toList();
+    final contacts = _filterContacts(allContacts, query);
 
     return Scaffold(
       backgroundColor: palette.canvas,
@@ -160,105 +157,29 @@ class _ContactScreenState extends State<ContactScreen> {
                   ],
                 ),
               ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: TextField(
-                controller: _searchController,
-                onChanged: (value) => setState(() => _searchQuery = value),
-                style: TextStyle(color: palette.textPrimary, fontSize: 14.5),
-                decoration: InputDecoration(
-                  hintText: 'Search contacts...',
-                  hintStyle: TextStyle(
-                    color: palette.textSecondary,
-                    fontSize: 14.5,
-                  ),
-                  prefixIcon: Icon(
-                    Icons.search_rounded,
-                    color: palette.textSecondary,
-                    size: 20,
-                  ),
-                  suffixIcon: _searchQuery.isNotEmpty
-                      ? IconButton(
-                          tooltip: 'Clear search',
-                          onPressed: () {
-                            _searchController.clear();
-                            setState(() => _searchQuery = '');
-                          },
-                          icon: Icon(
-                            Icons.close_rounded,
-                            color: palette.textSecondary,
-                            size: 18,
-                          ),
-                        )
-                      : null,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
-                  ),
-                  filled: true,
-                  fillColor: palette.surfaceCard,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    borderSide: BorderSide(color: palette.border),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    borderSide: BorderSide(color: palette.border),
-                  ),
-                ),
-              ),
+            AppSearchBar(
+              controller: _searchController,
+              hintText: 'Search contacts...',
+              query: _searchQuery,
+              onChanged: (value) => setState(() => _searchQuery = value),
+              onClear: () {
+                _searchController.clear();
+                setState(() => _searchQuery = '');
+              },
             ),
             Expanded(
               child: contacts.isEmpty
-                  ? Center(
-                      child: _isRefreshing && allContacts.isEmpty
-                          ? const CircularProgressIndicator()
-                          : Padding(
-                              padding: const EdgeInsets.all(28),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(
-                                    width: 76,
-                                    height: 76,
-                                    decoration: BoxDecoration(
-                                      color: palette.accentSoft,
-                                      shape: BoxShape.circle,
-                                    ),
-                                    child: Center(
-                                      child: FaIcon(
-                                        FontAwesomeIcons.addressBook,
-                                        size: 30,
-                                        color: palette.accentStrong,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 16),
-                                  Text(
-                                    query.isNotEmpty
-                                        ? 'No matching contacts'
-                                        : 'No contacts yet',
-                                    style: TextStyle(
-                                      color: palette.textPrimary,
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    query.isNotEmpty
-                                        ? 'Try a different name or email.'
-                                        : 'Add someone by email to start chatting.',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      color: palette.textSecondary,
-                                      fontSize: 14,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                    )
+                  ? (_isRefreshing && allContacts.isEmpty
+                        ? const Center(child: CircularProgressIndicator())
+                        : EmptyStateView(
+                            icon: FontAwesomeIcons.addressBook,
+                            title: query.isNotEmpty
+                                ? 'No matching contacts'
+                                : 'No contacts yet',
+                            subtitle: query.isNotEmpty
+                                ? 'Try a different name or email.'
+                                : 'Add someone by email to start chatting.',
+                          ))
                   : RefreshIndicator(
                       onRefresh: _refreshContacts,
                       child: ListView.separated(
@@ -268,7 +189,6 @@ class _ContactScreenState extends State<ContactScreen> {
                         separatorBuilder: (_, _) => const SizedBox(height: 8),
                         itemBuilder: (context, index) {
                           final contact = contacts[index];
-
                           return RepaintBoundary(
                             key: ValueKey(contact['id'] ?? contact['email']),
                             child: ContactTile(
@@ -308,6 +228,12 @@ class ContactTile extends StatefulWidget {
 class _ContactTileState extends State<ContactTile> {
   bool _isOpening = false;
 
+  void _showError(String message) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _openChat() async {
     if (_isOpening) return;
     setState(() => _isOpening = true);
@@ -317,26 +243,18 @@ class _ContactTileState extends State<ContactTile> {
 
     try {
       final exists = await network.userExist(widget.email);
-
       if (!mounted) return;
 
       if (!exists) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('User with email ${widget.email} does not exist.'),
-          ),
-        );
+        _showError('User with email ${widget.email} does not exist.');
         return;
       }
 
       final roomId = await network.createOrGetRoom(widget.email);
-
       if (!mounted) return;
 
       if (roomId < 0) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Unable to create or find chat room.')),
-        );
+        _showError('Unable to create or find chat room.');
         return;
       }
 
@@ -345,24 +263,17 @@ class _ContactTileState extends State<ContactTile> {
         'name': widget.name,
         'created_at': DateTime.now().toUtc().toIso8601String(),
       });
-
       if (!mounted) return;
 
       Navigator.pushNamed(
         context,
         '/chat',
-        arguments: {
-          'net': network,
-          'room': roomId,
-          'roomName': widget.name,
-        },
+        arguments: {'net': network, 'room': roomId, 'roomName': widget.name},
       );
     } catch (error) {
-      if (!mounted) return;
-
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Error opening chat: $error')));
+      if (mounted) {
+        _showError('Error opening chat: $error');
+      }
     } finally {
       if (mounted) {
         setState(() => _isOpening = false);
@@ -391,28 +302,7 @@ class _ContactTileState extends State<ContactTile> {
           ),
           child: Row(
             children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [palette.sentBubbleStart, palette.sentBubbleEnd],
-                  ),
-                ),
-                child: Center(
-                  child: Text(
-                    displayName[0].toUpperCase(),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 19,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
-              ),
+              GradientAvatar(name: displayName, size: 48, fontSize: 19),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(

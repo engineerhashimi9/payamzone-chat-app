@@ -14,8 +14,9 @@ class ChatData extends ChangeNotifier {
   List<Map<String, dynamic>> _contacts = [];
   UnmodifiableListView<Map<String, dynamic>> _messagesView =
       UnmodifiableListView(const []);
-  UnmodifiableListView<Map<String, dynamic>> _roomsView =
-      UnmodifiableListView(const []);
+  UnmodifiableListView<Map<String, dynamic>> _roomsView = UnmodifiableListView(
+    const [],
+  );
   UnmodifiableListView<Map<String, dynamic>> _contactsView =
       UnmodifiableListView(const []);
   Map<String, dynamic> _user = {};
@@ -34,6 +35,7 @@ class ChatData extends ChangeNotifier {
     _contacts = contacts;
     _contactsView = UnmodifiableListView(_contacts);
   }
+
   late final Future<void> _ready;
   late final StreamSubscription<bool> _internetStatusSubscription;
   late final StreamSubscription<bool> _socketStatusSubscription;
@@ -257,11 +259,7 @@ class ChatData extends ChangeNotifier {
     await _ready;
     final id = await _database.insertRoom(room);
     _setRooms([
-      {
-        "id": id,
-        "name": room["name"],
-        "created_at": room["created_at"],
-      },
+      {"id": id, "name": room["name"], "created_at": room["created_at"]},
       ..._rooms,
     ]);
     notifyListeners();
@@ -330,11 +328,7 @@ class ChatData extends ChangeNotifier {
       final name = raw['name']?.toString().trim();
 
       if (id != null && name != null && name.isNotEmpty) {
-        await _database.upsertRoom({
-          ...raw,
-          'id': id,
-          'name': name,
-        });
+        await _database.upsertRoom({...raw, 'id': id, 'name': name});
         await _refreshLocalRooms();
         if (!_disposed) {
           notifyListeners();
@@ -477,7 +471,9 @@ class ChatData extends ChangeNotifier {
 
     // 4. Update Provider.
     _setContacts(
-      localContacts.map((contact) => Map<String, dynamic>.from(contact)).toList(),
+      localContacts
+          .map((contact) => Map<String, dynamic>.from(contact))
+          .toList(),
     );
 
     notifyListeners();
@@ -694,7 +690,9 @@ class ChatData extends ChangeNotifier {
 
   Future<void> _refreshLocalRooms() async {
     final localRooms = await _database.getRooms();
-    _setRooms(localRooms.map((room) => Map<String, dynamic>.from(room)).toList());
+    _setRooms(
+      localRooms.map((room) => Map<String, dynamic>.from(room)).toList(),
+    );
   }
 
   List<Map<String, dynamic>> _prepareServerMessageBatch(
@@ -705,11 +703,7 @@ class ChatData extends ChangeNotifier {
     for (final raw in rawMessages) {
       final normalized = _normalizeMessage(raw, fallbackRoomId: roomId);
       if (normalized == null) continue;
-      batch.add({
-        ...normalized,
-        'delivery_status': 'sent',
-        'last_error': null,
-      });
+      batch.add({...normalized, 'delivery_status': 'sent', 'last_error': null});
     }
     return batch;
   }
@@ -733,15 +727,30 @@ class ChatData extends ChangeNotifier {
     }
   }
 
-  Future<void> syncMessages(int roomId) async {
-    await _ready;
-
-    final page = await _network.getMessagesPage(roomId, limit: 50);
+  Future<List<Map<String, dynamic>>> _syncMessagePage(
+    int roomId, {
+    int? beforeId,
+  }) async {
+    final page = await _network.getMessagesPage(
+      roomId,
+      limit: 50,
+      beforeId: beforeId,
+    );
 
     final batch = _prepareServerMessageBatch(page.messages, roomId);
     await _database.upsertMessages(batch);
 
     final localMessages = await _database.getMessages(roomId);
+    _updateOldestMessageCursor(localMessages);
+    _hasMoreMessages = page.hasMore;
+
+    return localMessages;
+  }
+
+  Future<void> syncMessages(int roomId) async {
+    await _ready;
+
+    final localMessages = await _syncMessagePage(roomId);
 
     if (localMessages.isNotEmpty) {
       final latest = localMessages.last;
@@ -755,10 +764,6 @@ class ChatData extends ChangeNotifier {
         await _refreshLocalRooms();
       }
     }
-
-    _updateOldestMessageCursor(localMessages);
-
-    _hasMoreMessages = page.hasMore;
 
     final currentActive = _activeRoomId ?? _network.activeRoomId;
     if (currentActive != roomId) return;
@@ -784,20 +789,10 @@ class ChatData extends ChangeNotifier {
     }
 
     try {
-      final page = await _network.getMessagesPage(
+      final localMessages = await _syncMessagePage(
         roomId,
-        limit: 50,
         beforeId: _oldestServerMessageId,
       );
-
-      final batch = _prepareServerMessageBatch(page.messages, roomId);
-      await _database.upsertMessages(batch);
-
-      final localMessages = await _database.getMessages(roomId);
-
-      _updateOldestMessageCursor(localMessages);
-
-      _hasMoreMessages = page.hasMore;
 
       final currentActive = _activeRoomId ?? _network.activeRoomId;
       if (currentActive != roomId) return;

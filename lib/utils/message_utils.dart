@@ -97,7 +97,8 @@ DateTime? parseServerDateTime(dynamic raw) {
 
 /// Normalizes a raw timestamp into canonical UTC ISO-8601 format.
 String normalizeTimestampString(dynamic raw, {DateTime? fallback}) {
-  final parsed = parseServerDateTime(raw) ?? (fallback ?? DateTime.now().toUtc());
+  final parsed =
+      parseServerDateTime(raw) ?? (fallback ?? DateTime.now().toUtc());
   return parsed.toUtc().toIso8601String();
 }
 

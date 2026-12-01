@@ -258,7 +258,12 @@ void main() {
       net.emitRoomSync();
       await Future<void>.delayed(const Duration(milliseconds: 80));
 
-      expect(chatData.rooms.any((r) => r['id'] == 101 && r['name'] == 'Project Alpha'), isTrue);
+      expect(
+        chatData.rooms.any(
+          (r) => r['id'] == 101 && r['name'] == 'Project Alpha',
+        ),
+        isTrue,
+      );
 
       // Simulate receiving a message for another new room 202 before rooms refresh.
       net.serverRooms = [

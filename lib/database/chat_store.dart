@@ -77,8 +77,7 @@ class ChatDatabase implements ChatStore {
   }
 
   Future<Database> _initDB() async {
-    final path =
-        _customPath ?? join(await getDatabasesPath(), 'chats.db');
+    final path = _customPath ?? join(await getDatabasesPath(), 'chats.db');
 
     return openDatabase(
       path,
@@ -636,16 +635,12 @@ class ChatDatabase implements ChatStore {
 
     // Ensure the referenced room exists so real-time incoming messages
     // never fail a foreign-key constraint before rooms finish syncing.
-    await txn.insert(
-      'rooms',
-      {
-        'id': roomId,
-        'name': message['room_name']?.toString() ?? 'Chat #$roomId',
-        'created_at': normalizedCreatedAt,
-        'updated_at': normalizedCreatedAt,
-      },
-      conflictAlgorithm: ConflictAlgorithm.ignore,
-    );
+    await txn.insert('rooms', {
+      'id': roomId,
+      'name': message['room_name']?.toString() ?? 'Chat #$roomId',
+      'created_at': normalizedCreatedAt,
+      'updated_at': normalizedCreatedAt,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
 
     if (clientMessageId != null && clientMessageId.isNotEmpty && id > 0) {
       final queuedMessage = await txn.query(
@@ -770,10 +765,9 @@ class ChatDatabase implements ChatStore {
   @override
   Future<void> setSetting(String key, String value) async {
     final db = await database;
-    await db.insert(
-      'app_settings',
-      {'key': key, 'value': value},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.insert('app_settings', {
+      'key': key,
+      'value': value,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 }

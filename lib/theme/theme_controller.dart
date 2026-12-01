@@ -40,8 +40,7 @@ class ThemeController extends ChangeNotifier {
 
       if (_disposed) return;
 
-      final changed =
-          loadedMode != _themeMode || loadedColor != _colorThemeId;
+      final changed = loadedMode != _themeMode || loadedColor != _colorThemeId;
       _themeMode = loadedMode;
       _colorThemeId = loadedColor;
 

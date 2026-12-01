@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:provider/provider.dart';
 
+import '../components/gradient_avatar.dart';
 import '../database/chat_data.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_controller.dart';
@@ -37,7 +38,6 @@ class ProfileScreen extends StatelessWidget {
     if (confirmed != true || !context.mounted) return;
 
     await context.read<ChatData>().logout();
-
     if (!context.mounted) return;
 
     Navigator.pushNamedAndRemoveUntil(context, '/welcome', (route) => false);
@@ -66,22 +66,25 @@ class ProfileScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
-    final profileSnapshot = context.select<
-      ChatData,
-      ({String? name, String? email, int roomCount, int contactCount})
-    >(
-      (data) => (
-        name: data.user['name']?.toString().trim(),
-        email: data.user['email']?.toString().trim(),
-        roomCount: data.roomCount,
-        contactCount: data.contactCount,
-      ),
-    );
+    final profile = context
+        .select<
+          ChatData,
+          ({String? name, String? email, int roomCount, int contactCount})
+        >(
+          (data) => (
+            name: data.user['name']?.toString().trim(),
+            email: data.user['email']?.toString().trim(),
+            roomCount: data.roomCount,
+            contactCount: data.contactCount,
+          ),
+        );
     final themeController = context.watch<ThemeController>();
-    final name = profileSnapshot.name;
-    final email = profileSnapshot.email;
-    final displayName = name == null || name.isEmpty ? 'Kairo User' : name;
-    final initial = displayName.isEmpty ? '?' : displayName[0].toUpperCase();
+    final displayName = (profile.name?.isNotEmpty == true)
+        ? profile.name!
+        : 'Kairo User';
+    final email = (profile.email?.isNotEmpty == true)
+        ? profile.email!
+        : 'No email available';
 
     final modeLabel = switch (themeController.themeMode) {
       ThemeMode.light => 'Light',
@@ -112,34 +115,17 @@ class ProfileScreen extends StatelessWidget {
             ),
             child: Column(
               children: [
-                Container(
-                  width: 98,
-                  height: 98,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [palette.sentBubbleStart, palette.sentBubbleEnd],
+                GradientAvatar(
+                  name: displayName,
+                  size: 98,
+                  fontSize: 40,
+                  boxShadow: [
+                    BoxShadow(
+                      color: palette.accent.withValues(alpha: 0.3),
+                      blurRadius: 20,
+                      offset: const Offset(0, 8),
                     ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: palette.accent.withValues(alpha: 0.3),
-                        blurRadius: 20,
-                        offset: const Offset(0, 8),
-                      ),
-                    ],
-                  ),
-                  child: Center(
-                    child: Text(
-                      initial,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 40,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
+                  ],
                 ),
                 const SizedBox(height: 16),
                 Text(
@@ -152,7 +138,7 @@ class ProfileScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  email == null || email.isEmpty ? 'No email available' : email,
+                  email,
                   style: TextStyle(color: palette.textSecondary, fontSize: 14),
                 ),
                 const SizedBox(height: 20),
@@ -161,7 +147,7 @@ class ProfileScreen extends StatelessWidget {
                     Expanded(
                       child: _StatBox(
                         label: 'Chats',
-                        value: profileSnapshot.roomCount.toString(),
+                        value: profile.roomCount.toString(),
                         palette: palette,
                       ),
                     ),
@@ -169,7 +155,7 @@ class ProfileScreen extends StatelessWidget {
                     Expanded(
                       child: _StatBox(
                         label: 'Contacts',
-                        value: profileSnapshot.contactCount.toString(),
+                        value: profile.contactCount.toString(),
                         palette: palette,
                       ),
                     ),
@@ -188,85 +174,37 @@ class ProfileScreen extends StatelessWidget {
             clipBehavior: Clip.antiAlias,
             child: Column(
               children: [
-                ListTile(
+                _ProfileMenuTile(
+                  icon: FontAwesomeIcons.palette,
+                  title: 'Appearance & Theme',
+                  subtitle: '$modeLabel · ${themeController.activePreset.name}',
+                  palette: palette,
                   onTap:
                       onOpenSettings ??
                       () => Navigator.pushNamed(context, '/settings'),
-                  leading: CircleAvatar(
-                    backgroundColor: palette.accentSoft,
-                    foregroundColor: palette.accentStrong,
-                    child: const FaIcon(FontAwesomeIcons.palette, size: 17),
-                  ),
-                  title: Text(
-                    'Appearance & Theme',
-                    style: TextStyle(
-                      color: palette.textPrimary,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  subtitle: Text(
-                    '$modeLabel · ${themeController.activePreset.name}',
-                    style: TextStyle(
-                      color: palette.textSecondary,
-                      fontSize: 12.5,
-                    ),
-                  ),
-                  trailing: FaIcon(
-                    FontAwesomeIcons.chevronRight,
-                    size: 13,
-                    color: palette.textSecondary,
-                  ),
                 ),
                 Divider(height: 1, indent: 72, color: palette.divider),
-                ListTile(
+                _ProfileMenuTile(
+                  icon: FontAwesomeIcons.bell,
+                  title: 'Notifications',
+                  palette: palette,
                   onTap: () => _showInfoDialog(
                     context,
                     title: 'Notifications',
                     body:
                         'Real-time message delivery is active while connected to the Kairo server. Offline messages queue automatically and send once reconnected.',
                   ),
-                  leading: CircleAvatar(
-                    backgroundColor: palette.accentSoft,
-                    foregroundColor: palette.accentStrong,
-                    child: const FaIcon(FontAwesomeIcons.bell, size: 17),
-                  ),
-                  title: Text(
-                    'Notifications',
-                    style: TextStyle(
-                      color: palette.textPrimary,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  trailing: FaIcon(
-                    FontAwesomeIcons.chevronRight,
-                    size: 13,
-                    color: palette.textSecondary,
-                  ),
                 ),
                 Divider(height: 1, indent: 72, color: palette.divider),
-                ListTile(
+                _ProfileMenuTile(
+                  icon: FontAwesomeIcons.shieldHalved,
+                  title: 'Privacy',
+                  palette: palette,
                   onTap: () => _showInfoDialog(
                     context,
                     title: 'Privacy & Security',
                     body:
                         'Your session tokens are stored in encrypted platform storage, and local chat history is cleared automatically when you log out.',
-                  ),
-                  leading: CircleAvatar(
-                    backgroundColor: palette.accentSoft,
-                    foregroundColor: palette.accentStrong,
-                    child: const FaIcon(FontAwesomeIcons.shieldHalved, size: 17),
-                  ),
-                  title: Text(
-                    'Privacy',
-                    style: TextStyle(
-                      color: palette.textPrimary,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  trailing: FaIcon(
-                    FontAwesomeIcons.chevronRight,
-                    size: 13,
-                    color: palette.textSecondary,
                   ),
                 ),
               ],
@@ -290,6 +228,52 @@ class ProfileScreen extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ProfileMenuTile extends StatelessWidget {
+  final FaIconData icon;
+  final String title;
+  final String? subtitle;
+  final AppPalette palette;
+  final VoidCallback onTap;
+
+  const _ProfileMenuTile({
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    required this.palette,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      onTap: onTap,
+      leading: CircleAvatar(
+        backgroundColor: palette.accentSoft,
+        foregroundColor: palette.accentStrong,
+        child: FaIcon(icon, size: 17),
+      ),
+      title: Text(
+        title,
+        style: TextStyle(
+          color: palette.textPrimary,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      subtitle: subtitle == null
+          ? null
+          : Text(
+              subtitle!,
+              style: TextStyle(color: palette.textSecondary, fontSize: 12.5),
+            ),
+      trailing: FaIcon(
+        FontAwesomeIcons.chevronRight,
+        size: 13,
+        color: palette.textSecondary,
       ),
     );
   }

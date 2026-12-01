@@ -31,7 +31,6 @@ class Network {
       StreamController<List<Map<String, dynamic>>>.broadcast();
   final List<Map<String, dynamic>> _messages = [];
   final List<Map<String, dynamic>> _rooms = [];
-  final List<Map<String, dynamic>> _contacts = [];
   late AuthService _authService;
 
   final InternetConnection _internetChecker = InternetConnection();
@@ -196,7 +195,6 @@ class Network {
 
     _messages.clear();
     _rooms.clear();
-    _contacts.clear();
 
     _publishMessages();
     _publishRooms();
@@ -232,13 +230,15 @@ class Network {
     }
   }
 
-  Future<http.Response> _authorizedGet(String path) async {
-    var response = await _apiService.get(path, token: _token);
+  Future<http.Response> _authorizedRequest(
+    Future<http.Response> Function(String token) send,
+  ) async {
+    var response = await send(_token);
     if (response.statusCode == 401 && _token.isNotEmpty) {
       final refreshed = await _tryRefreshSession();
       if (refreshed) {
         connectToServer();
-        response = await _apiService.get(path, token: _token);
+        response = await send(_token);
       }
       if (response.statusCode == 401) {
         _expireSession();
@@ -247,23 +247,15 @@ class Network {
     return response;
   }
 
+  Future<http.Response> _authorizedGet(String path) =>
+      _authorizedRequest((token) => _apiService.get(path, token: token));
+
   Future<http.Response> _authorizedPost(
     String path, {
     Map<String, dynamic>? body,
-  }) async {
-    var response = await _apiService.post(path, body: body, token: _token);
-    if (response.statusCode == 401 && _token.isNotEmpty) {
-      final refreshed = await _tryRefreshSession();
-      if (refreshed) {
-        connectToServer();
-        response = await _apiService.post(path, body: body, token: _token);
-      }
-      if (response.statusCode == 401) {
-        _expireSession();
-      }
-    }
-    return response;
-  }
+  }) => _authorizedRequest(
+    (token) => _apiService.post(path, body: body, token: token),
+  );
 
   Future<List<Map<String, dynamic>>> getUserRooms() async {
     final http.Response response = await _authorizedGet('api/rooms');

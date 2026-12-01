@@ -405,10 +405,7 @@ class AppTheme {
         contentTextStyle: const TextStyle(color: Colors.white),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
-      dividerTheme: DividerThemeData(
-        color: palette.divider,
-        thickness: 1,
-      ),
+      dividerTheme: DividerThemeData(color: palette.divider, thickness: 1),
     );
   }
 
