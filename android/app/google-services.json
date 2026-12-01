@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "240099967822",
+    "project_id": "chat-app-71f41",
+    "storage_bucket": "chat-app-71f41.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:240099967822:android:90c72bf96d2f48860dd41f",
+        "android_client_info": {
+          "package_name": "hashimi_blog.vercel.app_chat_app313"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC3KQEUIkf3gHmxJNwtzh5mOTIKSy59rng"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

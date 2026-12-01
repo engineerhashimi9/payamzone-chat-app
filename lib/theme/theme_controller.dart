@@ -1,0 +1,99 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../database/chat_store.dart';
+import 'app_theme.dart';
+
+class ThemeController extends ChangeNotifier {
+  static const String _themeModeKey = 'theme_mode';
+  static const String _colorThemeKey = 'color_theme';
+
+  final ChatStore _store;
+
+  ThemeMode _themeMode = ThemeMode.system;
+  AppColorThemeId _colorThemeId = AppColorThemeId.azure;
+  bool _disposed = false;
+
+  ThemeController({ChatStore? store})
+    : _store = store ?? ChatDatabase.instance {
+    unawaited(load());
+  }
+
+  ThemeMode get themeMode => _themeMode;
+  AppColorThemeId get colorThemeId => _colorThemeId;
+  AppColorPreset get activePreset => AppColorPreset.byId(_colorThemeId);
+
+  ThemeData get lightTheme =>
+      AppTheme.build(colorThemeId: _colorThemeId, brightness: Brightness.light);
+
+  ThemeData get darkTheme =>
+      AppTheme.build(colorThemeId: _colorThemeId, brightness: Brightness.dark);
+
+  Future<void> load() async {
+    try {
+      final savedMode = await _store.getSetting(_themeModeKey);
+      final savedColor = await _store.getSetting(_colorThemeKey);
+
+      final loadedMode = _parseThemeMode(savedMode);
+      final loadedColor = _parseColorTheme(savedColor);
+
+      if (_disposed) return;
+
+      final changed =
+          loadedMode != _themeMode || loadedColor != _colorThemeId;
+      _themeMode = loadedMode;
+      _colorThemeId = loadedColor;
+
+      if (changed) {
+        notifyListeners();
+      }
+    } catch (error) {
+      debugPrint('Loading theme preferences failed: $error');
+    }
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    if (_themeMode == mode) return;
+    _themeMode = mode;
+    notifyListeners();
+
+    try {
+      await _store.setSetting(_themeModeKey, mode.name);
+    } catch (error) {
+      debugPrint('Saving theme mode failed: $error');
+    }
+  }
+
+  Future<void> setColorTheme(AppColorThemeId id) async {
+    if (_colorThemeId == id) return;
+    _colorThemeId = id;
+    notifyListeners();
+
+    try {
+      await _store.setSetting(_colorThemeKey, id.name);
+    } catch (error) {
+      debugPrint('Saving color theme failed: $error');
+    }
+  }
+
+  ThemeMode _parseThemeMode(String? raw) {
+    return ThemeMode.values.firstWhere(
+      (mode) => mode.name == raw,
+      orElse: () => ThemeMode.system,
+    );
+  }
+
+  AppColorThemeId _parseColorTheme(String? raw) {
+    return AppColorThemeId.values.firstWhere(
+      (id) => id.name == raw,
+      orElse: () => AppColorThemeId.azure,
+    );
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}
