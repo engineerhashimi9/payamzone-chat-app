@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-const String kAppName = 'Kairo';
+const String kAppName = 'Payamzone';
 const String kAppTagline = 'Every moment, connected.';
 
 const kMessageTextFieldDecoration = InputDecoration(
