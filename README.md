@@ -93,7 +93,7 @@ flutter run
       <h3>Sayed Mohammad Hashimi</h3>
       <p>
         <b>Software Engineering Student &amp; Aspiring AI Engineer</b><br/>
-        Currently a third-semester Computer Science student at <b>Kabul University</b> (Faculty of Computer Science, Software Engineering Department). Graduated from <b>Mahmood Tarzi High School</b> (2024) with a <b>Kankoor score of 340/360</b>.
+        Computer Science student at <b>Kabul University</b> (Faculty of Computer Science, Software Engineering Department). Graduated from <b>Mahmood Tarzi High School</b> (2024) with a <b>Kankoor score of 340/360</b>.
       </p>
       <blockquote>
         <i>"My ambition is to become a professional Software Engineer and AI Engineer, developing intelligent models, applications, and innovative technological solutions that address real-world challenges, empower communities, and contribute to a better future."</i>
