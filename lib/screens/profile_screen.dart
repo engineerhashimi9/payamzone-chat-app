@@ -6,42 +6,12 @@ import '../components/gradient_avatar.dart';
 import '../database/chat_data.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_controller.dart';
+import '../utils/auth_actions.dart';
 
 class ProfileScreen extends StatelessWidget {
   final VoidCallback? onOpenSettings;
 
   const ProfileScreen({super.key, this.onOpenSettings});
-
-  Future<void> _logout(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Log out?'),
-        content: const Text('You will need to sign in again to continue.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFFEF4444),
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Log out'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed != true || !context.mounted) return;
-
-    await context.read<ChatData>().logout();
-    if (!context.mounted) return;
-
-    Navigator.pushNamedAndRemoveUntil(context, '/welcome', (route) => false);
-  }
 
   void _showInfoDialog(
     BuildContext context, {
@@ -212,7 +182,7 @@ class ProfileScreen extends StatelessWidget {
           ),
           const SizedBox(height: 18),
           OutlinedButton.icon(
-            onPressed: () => _logout(context),
+            onPressed: () => confirmAndLogout(context),
             icon: const FaIcon(FontAwesomeIcons.rightFromBracket, size: 16),
             label: const Text('Log out'),
             style: OutlinedButton.styleFrom(

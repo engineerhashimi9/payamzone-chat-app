@@ -121,13 +121,10 @@ class Network {
     return connected;
   }
 
-  // static const String _baseUrl = String.fromEnvironment(
-  //   'API_BASE_URL',
-  //   defaultValue: 'https://chat-app-server-l77o.onrender.com/',
-  // );
-  static const String _baseUrl = "https://chat-app-server-l77o.onrender.com";
-  // static const String _baseUrl = "http://localhost:5000/";
-  // static const String _baseUrl = "http://10.0.2";
+  static const String _baseUrl = String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: 'https://chat-app-server-l77o.onrender.com',
+  );
   Future<bool> createUser(String name, String email, String password) async {
     final session = await _authService.register(name, email, password);
 
@@ -174,9 +171,9 @@ class Network {
     }
   }
 
-  void logout() {
+  Future<void> logout() async {
     _clearSession();
-    _authService.clearTokens();
+    await _authService.clearTokens();
   }
 
   Map<String, dynamic> get sessionData => {
@@ -224,7 +221,7 @@ class Network {
   void _expireSession() {
     if (_disposed) return;
     final wasAuthenticated = isAuthenticated;
-    logout();
+    unawaited(logout());
     if (wasAuthenticated && !_sessionExpiredController.isClosed) {
       _sessionExpiredController.add(null);
     }

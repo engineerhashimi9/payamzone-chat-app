@@ -4,8 +4,10 @@ import 'package:provider/provider.dart';
 
 import '../components/about_author_card.dart';
 import '../constants.dart';
+import '../database/chat_data.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_controller.dart';
+import '../utils/auth_actions.dart';
 
 class SettingsScreen extends StatelessWidget {
   final bool showAppBar;
@@ -16,6 +18,9 @@ class SettingsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = context.palette;
     final themeController = context.watch<ThemeController>();
+    final isAuthenticated = context.select<ChatData, bool>(
+      (data) => data.network.isAuthenticated,
+    );
     final activeMode = themeController.themeMode;
     final activeColorId = themeController.colorThemeId;
 
@@ -106,14 +111,65 @@ class SettingsScreen extends StatelessWidget {
             ),
             const SizedBox(height: 26),
             _SectionHeader(
-              title: 'About $kAppName',
-              subtitle: 'Application & developer details',
+              title: 'About',
+              subtitle: 'Application & developer info',
               palette: palette,
             ),
             const SizedBox(height: 12),
-            AboutPayamzoneCard(palette: palette),
-            const SizedBox(height: 14),
-            AboutAuthorCard(palette: palette),
+            Material(
+              color: palette.surfaceCard,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+                side: BorderSide(color: palette.border),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: ListTile(
+                onTap: () => showAboutPayamzoneSheet(context),
+                leading: CircleAvatar(
+                  backgroundColor: palette.accentSoft,
+                  foregroundColor: palette.accentStrong,
+                  child: const FaIcon(FontAwesomeIcons.circleInfo, size: 17),
+                ),
+                title: Text(
+                  'About $kAppName',
+                  style: TextStyle(
+                    color: palette.textPrimary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                subtitle: Text(
+                  'v1.0.0 · developed by hashimi',
+                  style: TextStyle(
+                    color: palette.textSecondary,
+                    fontSize: 12.5,
+                  ),
+                ),
+                trailing: FaIcon(
+                  FontAwesomeIcons.chevronRight,
+                  size: 13,
+                  color: palette.textSecondary,
+                ),
+              ),
+            ),
+            if (isAuthenticated) ...[
+              const SizedBox(height: 20),
+              OutlinedButton.icon(
+                onPressed: () => confirmAndLogout(context),
+                icon: const FaIcon(FontAwesomeIcons.rightFromBracket, size: 16),
+                label: const Text('Log out'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFFEF4444),
+                  backgroundColor: palette.surfaceCard,
+                  minimumSize: const Size.fromHeight(54),
+                  side: BorderSide(
+                    color: const Color(0xFFEF4444).withValues(alpha: 0.45),
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),

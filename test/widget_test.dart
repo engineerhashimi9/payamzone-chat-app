@@ -10,6 +10,7 @@ import 'package:bitcoin_project/main.dart';
 import 'package:bitcoin_project/network.dart';
 import 'package:bitcoin_project/screens/chat_screen.dart';
 import 'package:bitcoin_project/screens/profile_screen.dart';
+import 'package:bitcoin_project/screens/settings_screen.dart';
 import 'package:bitcoin_project/theme/app_theme.dart';
 import 'package:bitcoin_project/theme/theme_controller.dart';
 import 'package:bitcoin_project/utils/message_utils.dart';
@@ -210,6 +211,7 @@ class _InMemoryChatStore implements ChatStore {
 class _FakeAuthNetwork extends Network {
   final _expiredController = StreamController<void>.broadcast();
   bool _authed = true;
+  List<Map<String, dynamic>> roomsToReturn = [];
 
   @override
   Stream<void> get sessionExpiredStream => _expiredController.stream;
@@ -241,7 +243,12 @@ class _FakeAuthNetwork extends Network {
   void leaveRoom([int? roomId]) {}
 
   @override
-  Future<List<Map<String, dynamic>>> getUserRooms() async => [];
+  Future<void> logout() async {
+    _authed = false;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> getUserRooms() async => roomsToReturn;
 
   @override
   Future<List<Map<String, dynamic>>> getUserContacts() async => [];
@@ -341,7 +348,7 @@ void main() {
   });
 
   testWidgets(
-    'opens settings screen, switches themes, and shows about sections',
+    'opens settings screen, switches themes, and opens concise about sheet',
     (WidgetTester tester) async {
       await tester.pumpWidget(
         PayamzoneApp(chatData: chatData, themeController: themeController),
@@ -351,18 +358,18 @@ void main() {
       await _finishSplashNavigation(tester);
 
       await tester.tap(find.byTooltip('Theme & Settings'));
-      await _finishSplashNavigation(tester);
+      await tester.pumpAndSettle();
 
       expect(find.text('Settings'), findsOneWidget);
       expect(find.text('Appearance'), findsOneWidget);
       expect(find.text('Color Theme'), findsOneWidget);
 
       await tester.tap(find.text('Dark').last);
-      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
       expect(themeController.themeMode, ThemeMode.dark);
 
       await tester.tap(find.text('Emerald Mint'));
-      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
       expect(themeController.colorThemeId, AppColorThemeId.emerald);
 
       await tester.scrollUntilVisible(
@@ -370,17 +377,63 @@ void main() {
         300,
         scrollable: find.byType(Scrollable).first,
       );
-      expect(find.text('About Payamzone'), findsOneWidget);
+      expect(find.text('Engineer Hashimi'), findsNothing);
 
-      await tester.scrollUntilVisible(
-        find.text('Sayed Mohammad Hashimi'),
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
-      expect(find.text('Sayed Mohammad Hashimi'), findsOneWidget);
+      await tester.tap(find.text('About Payamzone'));
+      await _finishSplashNavigation(tester);
+
+      expect(find.text('Payamzone Messenger'), findsOneWidget);
+      expect(find.text('Engineer Hashimi'), findsOneWidget);
       expect(find.text('developed by hashimi'), findsOneWidget);
+
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect(find.text('Engineer Hashimi'), findsNothing);
     },
   );
+
+  testWidgets('logs out from settings screen and navigates to welcome', (
+    WidgetTester tester,
+  ) async {
+    final fakeNetwork = _FakeAuthNetwork();
+    final authedChatData = ChatData(database: store, network: fakeNetwork);
+    addTearDown(authedChatData.dispose);
+
+    await tester.pumpWidget(
+      PayamzoneApp(chatData: authedChatData, themeController: themeController),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 10));
+    await _finishSplashNavigation(tester);
+
+    await tester.tap(find.text('Settings').last);
+    await tester.pumpAndSettle();
+
+    final settingsLogout = find.descendant(
+      of: find.byType(SettingsScreen),
+      matching: find.text('Log out'),
+    );
+    await tester.scrollUntilVisible(
+      settingsLogout,
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byType(SettingsScreen),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.tap(settingsLogout);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Log out?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Log out'));
+    await tester.pumpAndSettle();
+
+    expect(fakeNetwork.isAuthenticated, isFalse);
+    expect(find.text('Log In'), findsOneWidget);
+    expect(find.text('Register'), findsOneWidget);
+  });
 
   testWidgets('ChatScreen displays messages in strict chronological order', (
     WidgetTester tester,
@@ -517,6 +570,108 @@ void main() {
 
     expect(find.text('Log In'), findsOneWidget);
     expect(find.text('Register'), findsOneWidget);
+  });
+
+  testWidgets(
+    'filters chats by search and queues a new message in ChatScreen',
+    (WidgetTester tester) async {
+      final fakeNetwork = _FakeAuthNetwork()
+        ..roomsToReturn = [
+          {
+            'id': 10,
+            'name': 'Design Team',
+            'last_message': 'Mockups ready',
+            'created_at': '2026-12-01T08:00:00Z',
+          },
+          {
+            'id': 20,
+            'name': 'Backend Sync',
+            'last_message': 'API live',
+            'created_at': '2026-12-01T09:00:00Z',
+          },
+        ];
+      final authedChatData = ChatData(database: store, network: fakeNetwork);
+      addTearDown(authedChatData.dispose);
+
+      await tester.pumpWidget(
+        PayamzoneApp(
+          chatData: authedChatData,
+          themeController: themeController,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 10));
+      await _finishSplashNavigation(tester);
+
+      expect(find.text('Design Team'), findsOneWidget);
+      expect(find.text('Backend Sync'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField).first, 'Backend');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Design Team'), findsNothing);
+      expect(find.text('Backend Sync'), findsOneWidget);
+
+      await tester.tap(find.text('Backend Sync'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'Deploying release');
+      await tester.pump();
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Deploying release'), findsOneWidget);
+      expect(find.text('Pending'), findsOneWidget);
+    },
+  );
+
+  testWidgets('filters chats by search and queues a new message in ChatScreen', (
+    WidgetTester tester,
+  ) async {
+    final fakeNetwork = _FakeAuthNetwork()
+      ..roomsToReturn = [
+        {
+          'id': 10,
+          'name': 'Design Team',
+          'last_message': 'Mockups ready',
+          'created_at': '2026-12-01T08:00:00Z',
+        },
+        {
+          'id': 20,
+          'name': 'Backend Sync',
+          'last_message': 'API live',
+          'created_at': '2026-12-01T09:00:00Z',
+        },
+      ];
+    final authedChatData = ChatData(database: store, network: fakeNetwork);
+    addTearDown(authedChatData.dispose);
+
+    await tester.pumpWidget(
+      PayamzoneApp(chatData: authedChatData, themeController: themeController),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 10));
+    await _finishSplashNavigation(tester);
+
+    expect(find.text('Design Team'), findsOneWidget);
+    expect(find.text('Backend Sync'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField).first, 'Backend');
+    await tester.pumpAndSettle();
+
+    expect(find.text('Design Team'), findsNothing);
+    expect(find.text('Backend Sync'), findsOneWidget);
+
+    await tester.tap(find.text('Backend Sync'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'Deploying release');
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.send);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Deploying release'), findsOneWidget);
+    expect(find.text('Pending'), findsOneWidget);
   });
 }
 

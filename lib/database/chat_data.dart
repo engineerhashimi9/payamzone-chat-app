@@ -515,7 +515,7 @@ class ChatData extends ChangeNotifier {
     await _ready;
 
     // Clear secure tokens and disconnect Socket.IO.
-    _network.logout();
+    await _network.logout();
 
     // Remove saved user profile and cached data.
     await _database.logoutUser();
@@ -528,6 +528,11 @@ class ChatData extends ChangeNotifier {
     _oldestServerMessageId = null;
     _hasMoreMessages = true;
     _isLoadingOlder = false;
+    _sessionExpired = false;
+    _isFlushingMessages = false;
+    _isSyncingContacts = false;
+    _contactSyncRequested = false;
+    _refreshRoomsInFlight = null;
 
     if (!_disposed) {
       notifyListeners();

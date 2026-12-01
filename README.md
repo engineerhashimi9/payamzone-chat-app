@@ -1,6 +1,6 @@
 <div align="center">
 
-![Payamzone Animated Banner](images/payamzone-banner.svg)
+![Payamzone Animated Banner](docs/payamzone-banner.svg)
 
 <br/>
 
