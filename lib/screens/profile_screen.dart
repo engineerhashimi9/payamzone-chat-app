@@ -81,7 +81,7 @@ class ProfileScreen extends StatelessWidget {
     final themeController = context.watch<ThemeController>();
     final displayName = (profile.name?.isNotEmpty == true)
         ? profile.name!
-        : 'Kairo User';
+        : 'Payamzone User';
     final email = (profile.email?.isNotEmpty == true)
         ? profile.email!
         : 'No email available';
@@ -192,7 +192,7 @@ class ProfileScreen extends StatelessWidget {
                     context,
                     title: 'Notifications',
                     body:
-                        'Real-time message delivery is active while connected to the Kairo server. Offline messages queue automatically and send once reconnected.',
+                        'Real-time message delivery is active while connected to the Payamzone server. Offline messages queue automatically and send once reconnected.',
                   ),
                 ),
                 Divider(height: 1, indent: 72, color: palette.divider),

@@ -248,9 +248,11 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                                           ),
                                         ],
                                       ),
-                                      child: Image.asset(
-                                        'images/logo-lg.png',
-                                        fit: BoxFit.contain,
+                                      child: ClipOval(
+                                        child: Image.asset(
+                                          'images/logo-lg.jpeg',
+                                          fit: BoxFit.cover,
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -326,11 +328,16 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                         ),
                       ),
                     ),
-                    const Spacer(flex: 4),
+                    const Spacer(flex: 3),
                     FadeTransition(
                       opacity: _taglineFade,
                       child: Column(
                         children: [
+                          _AnimatedAuthorBadge(
+                            pulse: _pulseController,
+                            palette: palette,
+                          ),
+                          const SizedBox(height: 18),
                           SizedBox(
                             width: 124,
                             child: ClipRRect(
@@ -348,7 +355,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                               ),
                             ),
                           ),
-                          const SizedBox(height: 14),
+                          const SizedBox(height: 10),
                           TextButton(
                             onPressed: _openNextPage,
                             style: TextButton.styleFrom(
@@ -375,7 +382,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                         ],
                       ),
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 16),
                   ],
                 ),
               ),
@@ -439,6 +446,82 @@ class _OrbitPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _OrbitPainter oldDelegate) =>
       oldDelegate.dotColor != dotColor || oldDelegate.arcColor != arcColor;
+}
+
+class _AnimatedAuthorBadge extends StatelessWidget {
+  final Animation<double> pulse;
+  final AppPalette palette;
+
+  const _AnimatedAuthorBadge({required this.pulse, required this.palette});
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: pulse,
+      builder: (context, child) {
+        final scale = 1.0 + (pulse.value * 0.06);
+        return Container(
+          padding: const EdgeInsets.fromLTRB(7, 6, 14, 6),
+          decoration: BoxDecoration(
+            color: palette.isDark
+                ? palette.surfaceElevated.withValues(alpha: 0.78)
+                : Colors.white.withValues(alpha: 0.82),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: palette.accent.withValues(alpha: 0.35 + pulse.value * 0.3),
+              width: 1.2,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: palette.accent.withValues(
+                  alpha: 0.14 + (pulse.value * 0.12),
+                ),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Transform.scale(
+                scale: scale,
+                child: Container(
+                  width: 32,
+                  height: 32,
+                  padding: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: LinearGradient(
+                      colors: [palette.sentBubbleStart, palette.sentBubbleEnd],
+                    ),
+                  ),
+                  child: ClipOval(
+                    child: Image.asset(
+                      'images/author-avatar.png',
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                'developed by hashimi',
+                style: TextStyle(
+                  color: palette.isDark
+                      ? Colors.white
+                      : const Color(0xFF0F172A),
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.3,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
 }
 
 class _Sparkle extends StatelessWidget {

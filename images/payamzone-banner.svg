@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="100%" height="320" role="img" aria-label="Payamzone Messenger Banner">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#071326" />
+      <stop offset="50%" stop-color="#0C2240" />
+      <stop offset="100%" stop-color="#093354" />
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="50%" stop-color="#0EA5E9" />
+      <stop offset="100%" stop-color="#8B5CF6" />
+    </linearGradient>
+    <radialGradient id="orb1" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="orb2" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#8B5CF6" stop-opacity="0.38" />
+      <stop offset="100%" stop-color="#8B5CF6" stop-opacity="0" />
+    </radialGradient>
+    <style>
+      .float-slow {
+        animation: floatSlow 6s ease-in-out infinite;
+        transform-origin: center;
+      }
+      .float-alt {
+        animation: floatAlt 5s ease-in-out infinite;
+        transform-origin: center;
+      }
+      .pulse-ring {
+        animation: pulseRing 3.2s ease-in-out infinite;
+        transform-origin: 185px 160px;
+      }
+      .orbit-spin {
+        animation: orbitSpin 16s linear infinite;
+        transform-origin: 185px 160px;
+      }
+      .shimmer-bar {
+        animation: shimmer 3s ease-in-out infinite;
+      }
+      .title-glow {
+        animation: titleFade 1.2s ease-out forwards;
+      }
+      @keyframes floatSlow {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-10px); }
+      }
+      @keyframes floatAlt {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(9px); }
+      }
+      @keyframes pulseRing {
+        0%, 100% { transform: scale(0.95); opacity: 0.45; }
+        50% { transform: scale(1.07); opacity: 0.9; }
+      }
+      @keyframes orbitSpin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      @keyframes shimmer {
+        0%, 100% { opacity: 0.65; }
+        50% { opacity: 1; }
+      }
+      @keyframes titleFade {
+        from { opacity: 0.2; transform: translateY(6px); }
+        to { opacity: 1; transform: translateY(0px); }
+      }
+    </style>
+  </defs>
+
+  <rect width="1200" height="320" rx="24" fill="url(#bgGrad)" />
+
+  <!-- Ambient glowing orbs -->
+  <circle cx="960" cy="60" r="220" fill="url(#orb1)" class="float-slow" />
+  <circle cx="220" cy="270" r="190" fill="url(#orb2)" class="float-alt" />
+
+  <!-- Subtle grid dots -->
+  <g fill="#38BDF8" opacity="0.14">
+    <circle cx="48" cy="48" r="2" />
+    <circle cx="84" cy="48" r="2" />
+    <circle cx="120" cy="48" r="2" />
+    <circle cx="1080" cy="260" r="2" />
+    <circle cx="1116" cy="260" r="2" />
+    <circle cx="1152" cy="260" r="2" />
+  </g>
+
+  <!-- Animated emblem -->
+  <circle cx="185" cy="160" r="82" fill="none" stroke="#38BDF8" stroke-opacity="0.3" stroke-width="2" class="pulse-ring" />
+  <g class="orbit-spin">
+    <path d="M 185 68 A 92 92 0 0 1 268 122" fill="none" stroke="url(#accentGrad)" stroke-width="3" stroke-linecap="round" />
+    <circle cx="185" cy="68" r="5" fill="#38BDF8" />
+  </g>
+  <circle cx="185" cy="160" r="64" fill="url(#accentGrad)" class="float-slow" />
+  <!-- Stylized chat bubble mark -->
+  <path d="M 155 142 C 155 130, 166 122, 185 122 C 204 122, 215 130, 215 142 L 215 168 C 215 180, 204 188, 185 188 L 172 188 L 157 200 L 160 185 C 156 181, 155 175, 155 168 Z" fill="#FFFFFF" class="float-slow" />
+  <circle cx="172" cy="155" r="4.5" fill="#0EA5E9" class="float-slow" />
+  <circle cx="185" cy="155" r="4.5" fill="#0EA5E9" class="float-slow" />
+  <circle cx="198" cy="155" r="4.5" fill="#0EA5E9" class="float-slow" />
+
+  <!-- Title and subtitle -->
+  <g class="title-glow">
+    <text x="315" y="138" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="64" font-weight="900" fill="#FFFFFF" letter-spacing="-1.5">Payamzone</text>
+    <text x="318" y="182" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="22" font-weight="500" fill="#BAE6FD">Every moment, connected — private, real-time, offline-ready messaging.</text>
+
+    <!-- Feature pills -->
+    <rect x="318" y="210" width="142" height="32" rx="16" fill="#0EA5E9" fill-opacity="0.22" stroke="#38BDF8" stroke-opacity="0.45" />
+    <text x="389" y="231" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="700" fill="#E0F2FE">Flutter + Dart</text>
+
+    <rect x="472" y="210" width="150" height="32" rx="16" fill="#0EA5E9" fill-opacity="0.22" stroke="#38BDF8" stroke-opacity="0.45" />
+    <text x="547" y="231" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="700" fill="#E0F2FE">Socket.IO Live</text>
+
+    <rect x="634" y="210" width="166" height="32" rx="16" fill="#8B5CF6" fill-opacity="0.24" stroke="#A78BFA" stroke-opacity="0.5" />
+    <text x="717" y="231" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="700" fill="#EDE9FE">developed by hashimi</text>
+  </g>
+
+  <!-- Floating mini chat bubbles on right -->
+  <g class="float-alt">
+    <rect x="895" y="88" width="235" height="44" rx="16" fill="#13294B" stroke="#2B4C7E" stroke-width="1.2" />
+    <text x="916" y="115" font-family="system-ui, sans-serif" font-size="14" font-weight="600" fill="#E2E8F0">Auto-synced &amp; encrypted ✨</text>
+  </g>
+  <g class="float-slow">
+    <rect x="925" y="150" width="215" height="44" rx="16" fill="url(#accentGrad)" class="shimmer-bar" />
+    <text x="946" y="177" font-family="system-ui, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">Welcome to Payamzone!</text>
+  </g>
+</svg>

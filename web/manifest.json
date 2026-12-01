@@ -1,11 +1,11 @@
 {
-    "name": "Kairo",
-    "short_name": "Kairo",
+    "name": "Payamzone",
+    "short_name": "Payamzone",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "Kairo — private conversations, beautifully simple.",
+    "description": "Payamzone — private conversations, beautifully simple.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

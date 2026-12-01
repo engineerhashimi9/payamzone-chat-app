@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:provider/provider.dart';
 
+import '../components/about_author_card.dart';
+import '../constants.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_controller.dart';
 
@@ -104,54 +106,14 @@ class SettingsScreen extends StatelessWidget {
             ),
             const SizedBox(height: 26),
             _SectionHeader(
-              title: 'About Kairo',
-              subtitle: 'Application details',
+              title: 'About $kAppName',
+              subtitle: 'Application & developer details',
               palette: palette,
             ),
             const SizedBox(height: 12),
-            Material(
-              color: palette.surfaceCard,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-                side: BorderSide(color: palette.border),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                children: [
-                  ListTile(
-                    leading: Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: palette.accentSoft,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Center(
-                        child: FaIcon(
-                          FontAwesomeIcons.bolt,
-                          size: 16,
-                          color: palette.accentStrong,
-                        ),
-                      ),
-                    ),
-                    title: Text(
-                      'Kairo Messenger',
-                      style: TextStyle(
-                        color: palette.textPrimary,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    subtitle: Text(
-                      'Version 1.0.0 · Private & offline-ready',
-                      style: TextStyle(
-                        color: palette.textSecondary,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            AboutPayamzoneCard(palette: palette),
+            const SizedBox(height: 14),
+            AboutAuthorCard(palette: palette),
           ],
         ),
       ),
@@ -233,7 +195,7 @@ class _LiveThemePreview extends StatelessWidget {
                 ),
                 child: const Center(
                   child: Text(
-                    'K',
+                    'P',
                     style: TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.w800,
@@ -256,7 +218,7 @@ class _LiveThemePreview extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      'See how Kairo chats look right now',
+                      'See how $kAppName chats look right now',
                       style: TextStyle(
                         color: palette.textSecondary,
                         fontSize: 12,
@@ -347,7 +309,7 @@ class _LiveThemePreview extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          'Super crisp in Kairo!',
+                          'Super crisp in $kAppName!',
                           style: TextStyle(
                             color: palette.sentBubbleText,
                             fontSize: 13.5,

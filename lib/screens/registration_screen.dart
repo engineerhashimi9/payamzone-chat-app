@@ -81,7 +81,7 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
       isLoading: _isLoading,
       icon: FontAwesomeIcons.userPlus,
       title: 'Create account',
-      subtitle: 'Join Kairo and start messaging instantly',
+      subtitle: 'Join Payamzone and start messaging instantly',
       formChildren: [
         TextInput(
           hintText: 'Enter your name',

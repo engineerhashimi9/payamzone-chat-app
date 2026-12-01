@@ -278,22 +278,25 @@ void main() {
     themeController.dispose();
   });
 
-  testWidgets('shows the Kairo onboarding screen', (WidgetTester tester) async {
+  testWidgets('shows the Payamzone onboarding screen with author credit', (
+    WidgetTester tester,
+  ) async {
     await tester.pumpWidget(
-      KairoApp(chatData: chatData, themeController: themeController),
+      PayamzoneApp(chatData: chatData, themeController: themeController),
     );
     await tester.pump();
 
-    expect(find.text('Kairo'), findsOneWidget);
+    expect(find.text('Payamzone'), findsOneWidget);
     expect(find.text('Every moment, connected.'), findsOneWidget);
-    expect(find.byType(Image), findsOneWidget);
+    expect(find.text('developed by hashimi'), findsOneWidget);
+    expect(find.byType(Image), findsNWidgets(2));
   });
 
   testWidgets('automatically opens the welcome screen after ten seconds', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
-      KairoApp(chatData: chatData, themeController: themeController),
+      PayamzoneApp(chatData: chatData, themeController: themeController),
     );
     await tester.pump();
 
@@ -309,7 +312,7 @@ void main() {
 
   testWidgets('opens the login screen', (WidgetTester tester) async {
     await tester.pumpWidget(
-      KairoApp(chatData: chatData, themeController: themeController),
+      PayamzoneApp(chatData: chatData, themeController: themeController),
     );
     await tester.pump();
     await tester.pump(const Duration(seconds: 10));
@@ -324,7 +327,7 @@ void main() {
 
   testWidgets('opens the registration screen', (WidgetTester tester) async {
     await tester.pumpWidget(
-      KairoApp(chatData: chatData, themeController: themeController),
+      PayamzoneApp(chatData: chatData, themeController: themeController),
     );
     await tester.pump();
     await tester.pump(const Duration(seconds: 10));
@@ -337,31 +340,47 @@ void main() {
     expect(find.text('Enter your password'), findsOneWidget);
   });
 
-  testWidgets('opens settings screen and switches light/dark and color theme', (
-    WidgetTester tester,
-  ) async {
-    await tester.pumpWidget(
-      KairoApp(chatData: chatData, themeController: themeController),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 10));
-    await _finishSplashNavigation(tester);
+  testWidgets(
+    'opens settings screen, switches themes, and shows about sections',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(
+        PayamzoneApp(chatData: chatData, themeController: themeController),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 10));
+      await _finishSplashNavigation(tester);
 
-    await tester.tap(find.byTooltip('Theme & Settings'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Theme & Settings'));
+      await _finishSplashNavigation(tester);
 
-    expect(find.text('Settings'), findsOneWidget);
-    expect(find.text('Appearance'), findsOneWidget);
-    expect(find.text('Color Theme'), findsOneWidget);
+      expect(find.text('Settings'), findsOneWidget);
+      expect(find.text('Appearance'), findsOneWidget);
+      expect(find.text('Color Theme'), findsOneWidget);
 
-    await tester.tap(find.text('Dark').last);
-    await tester.pumpAndSettle();
-    expect(themeController.themeMode, ThemeMode.dark);
+      await tester.tap(find.text('Dark').last);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(themeController.themeMode, ThemeMode.dark);
 
-    await tester.tap(find.text('Emerald Mint'));
-    await tester.pumpAndSettle();
-    expect(themeController.colorThemeId, AppColorThemeId.emerald);
-  });
+      await tester.tap(find.text('Emerald Mint'));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(themeController.colorThemeId, AppColorThemeId.emerald);
+
+      await tester.scrollUntilVisible(
+        find.text('About Payamzone'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('About Payamzone'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('Sayed Mohammad Hashimi'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Sayed Mohammad Hashimi'), findsOneWidget);
+      expect(find.text('developed by hashimi'), findsOneWidget);
+    },
+  );
 
   testWidgets('ChatScreen displays messages in strict chronological order', (
     WidgetTester tester,
@@ -485,7 +504,7 @@ void main() {
     addTearDown(authedChatData.dispose);
 
     await tester.pumpWidget(
-      KairoApp(chatData: authedChatData, themeController: themeController),
+      PayamzoneApp(chatData: authedChatData, themeController: themeController),
     );
     await tester.pump();
     await tester.pump(const Duration(seconds: 10));

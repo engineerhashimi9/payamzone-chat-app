@@ -123,7 +123,12 @@ class _WelcomeScreenState extends State<WelcomeScreen>
                                 ),
                               ],
                             ),
-                            child: Image.asset('images/logo-lg.png'),
+                            child: ClipOval(
+                              child: Image.asset(
+                                'images/logo-lg.jpeg',
+                                fit: BoxFit.cover,
+                              ),
+                            ),
                           ),
                         ),
                         const SizedBox(height: 26),
