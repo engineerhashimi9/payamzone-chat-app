@@ -5,6 +5,7 @@ import '../network.dart';
 import '../utils/message_utils.dart';
 import 'dart:async';
 import 'dart:math';
+import '../services/background_service.dart';
 
 class ChatData extends ChangeNotifier {
   final ChatStore _database;
@@ -112,6 +113,7 @@ class ChatData extends ChangeNotifier {
   Future<void> _handleSessionExpired() async {
     if (_disposed) return;
     await _ready;
+    stopBackgroundService();
     await _database.logoutUser();
     _user = {};
     _setRooms([]);
@@ -135,6 +137,9 @@ class ChatData extends ChangeNotifier {
 
     if (_user.isNotEmpty) {
       await _network.restoreSession(_user);
+      if (_network.isAuthenticated) {
+        await startBackgroundService();
+      }
 
       // Remove old tokens only after migration succeeded.
       await _database.clearUserTokens();
@@ -207,6 +212,7 @@ class ChatData extends ChangeNotifier {
 
     _sessionExpired = false;
     await _saveAuthenticatedUser();
+    await startBackgroundService();
 
     notifyListeners();
     unawaited(syncContacts());
@@ -223,6 +229,7 @@ class ChatData extends ChangeNotifier {
 
     _sessionExpired = false;
     await _saveAuthenticatedUser();
+    await startBackgroundService();
 
     notifyListeners();
     unawaited(syncContacts());
@@ -515,6 +522,7 @@ class ChatData extends ChangeNotifier {
     await _ready;
 
     // Clear secure tokens and disconnect Socket.IO.
+    stopBackgroundService();
     await _network.logout();
 
     // Remove saved user profile and cached data.

@@ -13,9 +13,11 @@ import 'screens/registration_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/welcome_screen.dart';
 import 'theme/theme_controller.dart';
+import 'services/background_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await initializeBackgroundService();
   runApp(const PayamzoneApp());
 }
 
@@ -29,7 +31,8 @@ class PayamzoneApp extends StatefulWidget {
   State<PayamzoneApp> createState() => _PayamzoneAppState();
 }
 
-class _PayamzoneAppState extends State<PayamzoneApp> {
+class _PayamzoneAppState extends State<PayamzoneApp>
+    with WidgetsBindingObserver {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   final GlobalKey<ScaffoldMessengerState> _scaffoldMessengerKey =
       GlobalKey<ScaffoldMessengerState>();
@@ -93,5 +96,22 @@ class _PayamzoneAppState extends State<PayamzoneApp> {
         },
       ),
     );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    updateBackgroundAppVisibility(state == AppLifecycleState.resumed);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 }

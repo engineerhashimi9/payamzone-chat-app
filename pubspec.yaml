@@ -46,6 +46,8 @@ dependencies:
   sqflite_common_ffi: ^2.4.7
   flutter_secure_storage: ^11.2.0
   flutter_launcher_icons: ^0.14.4
+  flutter_background_service: ^5.1.0
+  flutter_local_notifications: 19.5.0
 
 dev_dependencies:
   flutter_test:
