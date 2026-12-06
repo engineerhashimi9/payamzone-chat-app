@@ -25,6 +25,7 @@ class AuthService {
 
   static const String _accessTokenKey = 'access_token';
   static const String _refreshTokenKey = 'refresh_token';
+  static const String _userIdKey = 'user_id';
 
   AuthService({required this._apiService, FlutterSecureStorage? storage})
     : _storage = storage ?? const FlutterSecureStorage();
@@ -89,7 +90,7 @@ class AuthService {
 
     final refreshToken = decoded['refresh_token']?.toString();
 
-    await _saveTokens(accessToken, refreshToken);
+    await _saveTokens(accessToken, refreshToken, userId: userId);
 
     return AuthSession(
       userId: userId,
@@ -100,8 +101,16 @@ class AuthService {
     );
   }
 
-  Future<void> _saveTokens(String accessToken, String? refreshToken) async {
+  Future<void> _saveTokens(
+    String accessToken,
+    String? refreshToken, {
+    int? userId,
+  }) async {
     await _storage.write(key: _accessTokenKey, value: accessToken);
+
+    if (userId != null) {
+      await _storage.write(key: _userIdKey, value: userId.toString());
+    }
 
     if (refreshToken != null && refreshToken.isNotEmpty) {
       await _storage.write(key: _refreshTokenKey, value: refreshToken);
@@ -147,6 +156,11 @@ class AuthService {
     final userId = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
 
     if (userId == null) return null;
+
+    final storedUserId = await _storage.read(key: _userIdKey);
+    if (storedUserId != userId.toString()) {
+      await _storage.write(key: _userIdKey, value: userId.toString());
+    }
 
     return AuthSession(
       userId: userId,
@@ -211,5 +225,6 @@ class AuthService {
   Future<void> clearTokens() async {
     await _storage.delete(key: _accessTokenKey);
     await _storage.delete(key: _refreshTokenKey);
+    await _storage.delete(key: _userIdKey);
   }
 }

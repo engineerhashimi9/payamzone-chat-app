@@ -55,7 +55,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
       await chatData.refreshRooms();
     } catch (error) {
       debugPrint('Refreshing rooms failed: $error');
-      if (!mounted) return;
+      if (!mounted || chatData.sessionExpired) return;
       setState(() => _loadError = 'Unable to refresh chats.');
     } finally {
       if (mounted) {

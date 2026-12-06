@@ -106,7 +106,13 @@ class _PayamzoneAppState extends State<PayamzoneApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    updateBackgroundAppVisibility(state == AppLifecycleState.resumed);
+    if (state == AppLifecycleState.resumed) {
+      updateBackgroundAppVisibility(true);
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      updateBackgroundAppVisibility(false);
+    }
   }
 
   @override

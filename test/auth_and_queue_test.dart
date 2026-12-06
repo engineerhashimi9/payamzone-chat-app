@@ -11,6 +11,7 @@ import 'package:bitcoin_project/database/chat_store.dart';
 import 'package:bitcoin_project/network.dart';
 import 'package:bitcoin_project/services/api_service.dart';
 import 'package:bitcoin_project/services/auth_service.dart';
+import 'package:bitcoin_project/services/background_service.dart';
 
 class _InMemorySecureStorage extends FlutterSecureStorage {
   final Map<String, String> values = {};
@@ -117,6 +118,7 @@ void main() {
         expect(session!.accessToken, 'access-1');
         expect(storage.values['access_token'], 'access-1');
         expect(storage.values['refresh_token'], 'refresh-1');
+        expect(storage.values['user_id'], '7');
 
         final results = await Future.wait([
           auth.refreshAccessToken(),
@@ -125,6 +127,11 @@ void main() {
         expect(results, ['access-2', 'access-2']);
         expect(refreshHits, 1);
         expect(storage.values['access_token'], 'access-2');
+
+        await auth.clearTokens();
+        expect(storage.values.containsKey('access_token'), isFalse);
+        expect(storage.values.containsKey('refresh_token'), isFalse);
+        expect(storage.values.containsKey('user_id'), isFalse);
       },
     );
 
@@ -186,5 +193,17 @@ void main() {
       expect(chatData.contacts.first['name'], 'Sara');
       expect(chatData.contacts.first['sync_status'], 'pending');
     });
+  });
+
+  group('BackgroundService platform safety', () {
+    test(
+      'control helpers safely no-op when background service is uninitialized',
+      () async {
+        await startBackgroundService();
+        updateBackgroundAppVisibility(true);
+        updateBackgroundAppVisibility(false);
+        stopBackgroundService();
+      },
+    );
   });
 }

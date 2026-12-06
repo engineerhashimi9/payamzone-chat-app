@@ -138,7 +138,7 @@ class ChatData extends ChangeNotifier {
     if (_user.isNotEmpty) {
       await _network.restoreSession(_user);
       if (_network.isAuthenticated) {
-        await startBackgroundService();
+        unawaited(startBackgroundService());
       }
 
       // Remove old tokens only after migration succeeded.
@@ -212,7 +212,7 @@ class ChatData extends ChangeNotifier {
 
     _sessionExpired = false;
     await _saveAuthenticatedUser();
-    await startBackgroundService();
+    unawaited(startBackgroundService());
 
     notifyListeners();
     unawaited(syncContacts());
@@ -229,7 +229,7 @@ class ChatData extends ChangeNotifier {
 
     _sessionExpired = false;
     await _saveAuthenticatedUser();
-    await startBackgroundService();
+    unawaited(startBackgroundService());
 
     notifyListeners();
     unawaited(syncContacts());
