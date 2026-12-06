@@ -142,8 +142,8 @@ Future<void> onStart(ServiceInstance service) async {
 
   bool appIsForeground = true;
   bool stopped = false;
-  bool isRefreshing = false;
   bool isSyncingRooms = false;
+  Future<bool>? refreshInFlight;
 
   io.Socket? socket;
   final Set<int> joinedRoomIds = {};
@@ -269,6 +269,10 @@ Future<void> onStart(ServiceInstance service) async {
         return;
       }
 
+      // A token refresh can replace the socket while this HTTP request is in
+      // flight. Never join rooms on the disposed socket captured above.
+      if (socket != currentSocket || currentSocket?.connected != true) return;
+
       final decoded = jsonDecode(response.body);
       if (decoded is! Map<String, dynamic> || decoded['rooms'] is! List) {
         debugPrint('[Payamzone Background] Invalid rooms response.');
@@ -291,6 +295,9 @@ Future<void> onStart(ServiceInstance service) async {
       debugPrint('[Payamzone Background] Room synchronization error: $error');
     } finally {
       isSyncingRooms = false;
+      if (!stopped && socket != currentSocket && socket?.connected == true) {
+        unawaited(syncRooms());
+      }
     }
   }
 
@@ -343,11 +350,16 @@ Future<void> onStart(ServiceInstance service) async {
     );
   }
 
-  refreshAndReconnect = () async {
-    if (isRefreshing || stopped) return false;
+  refreshAndReconnect = () {
+    if (stopped) return Future.value(false);
 
-    isRefreshing = true;
-    try {
+    // A room request and a socket error can both trigger refresh at once.
+    // Share one operation so a second caller does not mistake the in-flight
+    // refresh for a failed refresh and shut down the service.
+    final existing = refreshInFlight;
+    if (existing != null) return existing;
+
+    final future = () async {
       final refreshedToken = await refreshAccessToken();
       if (refreshedToken == null || stopped) {
         debugPrint('[Payamzone Background] Unable to refresh session.');
@@ -357,9 +369,11 @@ Future<void> onStart(ServiceInstance service) async {
       token = refreshedToken;
       await connectSocket();
       return true;
-    } finally {
-      isRefreshing = false;
-    }
+    }();
+    refreshInFlight = future;
+    return future.whenComplete(() {
+      if (identical(refreshInFlight, future)) refreshInFlight = null;
+    });
   };
 
   connectSocket = () async {
@@ -389,6 +403,7 @@ Future<void> onStart(ServiceInstance service) async {
     socket = newSocket;
 
     newSocket.onConnect((_) {
+      if (!identical(socket, newSocket) || stopped) return;
       debugPrint('[Payamzone Background] Socket connected.');
       updateServiceStatus('Connected to your chats');
       joinedRoomIds.clear();
@@ -396,11 +411,13 @@ Future<void> onStart(ServiceInstance service) async {
     });
 
     newSocket.onDisconnect((_) {
+      if (!identical(socket, newSocket) || stopped) return;
       debugPrint('[Payamzone Background] Socket disconnected.');
       updateServiceStatus('Reconnecting to your chats...');
     });
 
     newSocket.on('connect_error', (error) {
+      if (!identical(socket, newSocket) || stopped) return;
       debugPrint('[Payamzone Background] Connection error: $error');
 
       final text = error?.toString().toLowerCase() ?? '';
@@ -419,6 +436,7 @@ Future<void> onStart(ServiceInstance service) async {
     });
 
     newSocket.on('new_message', (data) {
+      if (!identical(socket, newSocket) || stopped) return;
       if (data is Map) {
         unawaited(showIncomingNotification(Map<String, dynamic>.from(data)));
       }
@@ -426,6 +444,7 @@ Future<void> onStart(ServiceInstance service) async {
 
     for (final event in _backgroundRoomEvents) {
       newSocket.on(event, (_) {
+        if (!identical(socket, newSocket) || stopped) return;
         unawaited(syncRooms());
       });
     }
@@ -460,6 +479,41 @@ Future<void> startBackgroundService() {
       _startInFlight = null;
     }
   });
+}
+
+/// Restarts the service after an account change so its socket is created with
+/// the new secure-storage token instead of continuing as the previous user.
+Future<void> restartBackgroundService() {
+  if (!_isSupportedPlatform || !_backgroundServiceInitialized) {
+    return Future.value();
+  }
+
+  final existing = _startInFlight;
+  if (existing != null) {
+    return existing.then((_) => restartBackgroundService());
+  }
+
+  final future = _performRestartBackgroundService();
+  _startInFlight = future;
+  return future.whenComplete(() {
+    if (identical(_startInFlight, future)) _startInFlight = null;
+  });
+}
+
+Future<void> _performRestartBackgroundService() async {
+  try {
+    final service = FlutterBackgroundService();
+    if (await service.isRunning()) {
+      service.invoke('stopService');
+      for (var attempt = 0; attempt < 30; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        if (!await service.isRunning()) break;
+      }
+    }
+    await _performStartBackgroundService();
+  } catch (error) {
+    debugPrint('[Payamzone Background] Restart skipped: $error');
+  }
 }
 
 Future<void> _performStartBackgroundService() async {

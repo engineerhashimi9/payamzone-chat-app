@@ -14,6 +14,8 @@ class ThemeController extends ChangeNotifier {
   ThemeMode _themeMode = ThemeMode.system;
   AppColorThemeId _colorThemeId = AppColorThemeId.azure;
   bool _disposed = false;
+  int _themeModeRevision = 0;
+  int _colorThemeRevision = 0;
 
   ThemeController({ChatStore? store})
     : _store = store ?? ChatDatabase.instance {
@@ -31,6 +33,8 @@ class ThemeController extends ChangeNotifier {
       AppTheme.build(colorThemeId: _colorThemeId, brightness: Brightness.dark);
 
   Future<void> load() async {
+    final modeRevision = _themeModeRevision;
+    final colorRevision = _colorThemeRevision;
     try {
       final savedMode = await _store.getSetting(_themeModeKey);
       final savedColor = await _store.getSetting(_colorThemeKey);
@@ -40,9 +44,12 @@ class ThemeController extends ChangeNotifier {
 
       if (_disposed) return;
 
-      final changed = loadedMode != _themeMode || loadedColor != _colorThemeId;
-      _themeMode = loadedMode;
-      _colorThemeId = loadedColor;
+      final changed =
+          (modeRevision == _themeModeRevision && loadedMode != _themeMode) ||
+          (colorRevision == _colorThemeRevision &&
+              loadedColor != _colorThemeId);
+      if (modeRevision == _themeModeRevision) _themeMode = loadedMode;
+      if (colorRevision == _colorThemeRevision) _colorThemeId = loadedColor;
 
       if (changed) {
         notifyListeners();
@@ -54,6 +61,7 @@ class ThemeController extends ChangeNotifier {
 
   Future<void> setThemeMode(ThemeMode mode) async {
     if (_themeMode == mode) return;
+    _themeModeRevision++;
     _themeMode = mode;
     notifyListeners();
 
@@ -66,6 +74,7 @@ class ThemeController extends ChangeNotifier {
 
   Future<void> setColorTheme(AppColorThemeId id) async {
     if (_colorThemeId == id) return;
+    _colorThemeRevision++;
     _colorThemeId = id;
     notifyListeners();
 

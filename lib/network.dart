@@ -64,9 +64,10 @@ class Network {
       _addRoom(room);
     });
     _socketAuthRejectedSubscription = _socketService.authRejectedStream.listen((
-      _,
+      rejectedToken,
     ) {
-      unawaited(_handleSocketAuthRejected());
+      if (_token != rejectedToken) return;
+      unawaited(_handleSocketAuthRejected(rejectedToken));
     });
     _authService = AuthService(apiService: _apiService);
 
@@ -199,19 +200,27 @@ class Network {
 
   bool get isAuthenticated => _id != null && _token.isNotEmpty;
 
-  Future<void> _handleSocketAuthRejected() async {
-    if (_disposed || _token.isEmpty) return;
+  Future<void> _handleSocketAuthRejected(String rejectedToken) async {
+    if (_disposed || _token != rejectedToken) return;
+    final rejectedUserId = _id;
 
     final refreshed = await _tryRefreshSession();
+    if (rejectedUserId != _id) return;
     if (refreshed && !_disposed && _token.isNotEmpty) {
       connectToServer();
+    } else if (!_disposed && _token == rejectedToken && isAuthenticated) {
+      // SocketService stops reconnecting after an authorization rejection.
+      // If refresh also fails, expire the unusable session instead of leaving
+      // the UI logged in with a permanently dead socket.
+      _expireSession();
     }
   }
 
   Future<bool> _tryRefreshSession() async {
     if (_disposed) return false;
+    final userId = _id;
     final newToken = await _authService.refreshAccessToken();
-    if (_disposed || newToken == null || newToken.isEmpty) {
+    if (_disposed || userId != _id || newToken == null || newToken.isEmpty) {
       return false;
     }
     _token = newToken;
@@ -230,14 +239,17 @@ class Network {
   Future<http.Response> _authorizedRequest(
     Future<http.Response> Function(String token) send,
   ) async {
+    final requestUserId = _id;
     var response = await send(_token);
-    if (response.statusCode == 401 && _token.isNotEmpty) {
+    if (response.statusCode == 401 &&
+        _token.isNotEmpty &&
+        requestUserId == _id) {
       final refreshed = await _tryRefreshSession();
-      if (refreshed) {
+      if (refreshed && requestUserId == _id) {
         connectToServer();
         response = await send(_token);
       }
-      if (response.statusCode == 401) {
+      if (response.statusCode == 401 && requestUserId == _id) {
         _expireSession();
       }
     }
@@ -255,6 +267,7 @@ class Network {
   );
 
   Future<List<Map<String, dynamic>>> getUserRooms() async {
+    final requestedUserId = _id;
     final http.Response response = await _authorizedGet('api/rooms');
 
     if (response.statusCode != 200) {
@@ -272,11 +285,13 @@ class Network {
     final loadedRooms = (body['rooms'] as List)
         .whereType<Map<String, dynamic>>()
         .toList();
-    _rooms
-      ..clear()
-      ..addAll(loadedRooms);
+    if (requestedUserId == _id) {
+      _rooms
+        ..clear()
+        ..addAll(loadedRooms);
 
-    _publishRooms();
+      _publishRooms();
+    }
 
     return loadedRooms;
   }
@@ -330,16 +345,17 @@ class Network {
       body: body,
     );
 
-    if (response.statusCode != 200) return -1;
+    if (response.statusCode != 200 && response.statusCode != 201) return -1;
 
     final data = jsonDecode(response.body);
 
     if (data is Map<String, dynamic>) {
       final roomId = data['room_id'];
 
-      if (roomId is int) return roomId;
+      if (roomId is int) return roomId > 0 ? roomId : -1;
 
-      return int.tryParse(roomId?.toString() ?? '') ?? -1;
+      final parsedRoomId = int.tryParse(roomId?.toString() ?? '') ?? -1;
+      return parsedRoomId > 0 ? parsedRoomId : -1;
     }
 
     return -1;
@@ -360,6 +376,9 @@ class Network {
     int limit = 50,
     int? beforeId,
   }) async {
+    if (roomId <= 0) {
+      throw ArgumentError.value(roomId, 'roomId', 'Must be a positive ID.');
+    }
     final safeLimit = limit.clamp(1, 100);
 
     final queryParameters = <String, String>{'limit': safeLimit.toString()};
@@ -410,9 +429,9 @@ class Network {
       return;
     }
 
-    final id = message['id'];
+    final id = message['id']?.toString();
 
-    if (id != null && _messages.any((item) => item['id'] == id)) {
+    if (id != null && _messages.any((item) => item['id']?.toString() == id)) {
       return;
     }
 
@@ -427,11 +446,13 @@ class Network {
     if (!_incomingRoomController.isClosed) {
       _incomingRoomController.add(Map<String, dynamic>.from(room));
     }
-    final id = room['id'];
+    final roomId = room['id'] ?? room['room_id'] ?? room['roomId'];
+    final normalizedRoom = roomId == null ? room : {...room, 'id': roomId};
+    final id = roomId?.toString();
     if (id != null) {
-      _rooms.removeWhere((item) => item['id'] == id);
+      _rooms.removeWhere((item) => item['id']?.toString() == id);
     }
-    _rooms.insert(0, room);
+    _rooms.insert(0, normalizedRoom);
     if (publish) _publishRooms();
   }
 
@@ -444,7 +465,7 @@ class Network {
   }
 
   int? _getMessageRoomId(Map<String, dynamic> message) {
-    final roomId = message['room_id'];
+    final roomId = message['room_id'] ?? message['room'] ?? message['roomId'];
 
     if (roomId is int) return roomId;
 
@@ -455,6 +476,18 @@ class Network {
     if (_token.isEmpty || _hasInternet == false) return;
 
     _socketService.connect(baseUrl: _baseUrl, token: _token);
+  }
+
+  /// Drops room subscriptions and transient data when a different account is
+  /// selected on this client. A socket reconnect with the new token must not
+  /// rejoin the previous account's active room.
+  void resetForAccountSwitch() {
+    _socketService.disconnect();
+    _messages.clear();
+    _rooms.clear();
+    _publishMessages();
+    _publishRooms();
+    connectToServer();
   }
 
   void joinRoom(int roomId) {

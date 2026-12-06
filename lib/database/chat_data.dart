@@ -53,6 +53,8 @@ class ChatData extends ChangeNotifier {
   bool _contactSyncRequested = false;
   bool _sessionExpired = false;
   int? _activeRoomId;
+  int _activeRoomGeneration = 0;
+  int _sessionGeneration = 0;
 
   ChatData({ChatStore? database, Network? network})
     : _database = database ?? ChatDatabase.instance,
@@ -113,6 +115,10 @@ class ChatData extends ChangeNotifier {
   Future<void> _handleSessionExpired() async {
     if (_disposed) return;
     await _ready;
+    _sessionGeneration++;
+    _activeRoomGeneration++;
+    stopBackgroundService();
+    await _network.logout();
     stopBackgroundService();
     await _database.logoutUser();
     _user = {};
@@ -123,6 +129,9 @@ class ChatData extends ChangeNotifier {
     _oldestServerMessageId = null;
     _hasMoreMessages = true;
     _isLoadingOlder = false;
+    _isFlushingMessages = false;
+    _isSyncingContacts = false;
+    _contactSyncRequested = false;
     _sessionExpired = true;
     if (!_disposed) {
       notifyListeners();
@@ -139,13 +148,18 @@ class ChatData extends ChangeNotifier {
       await _network.restoreSession(_user);
       if (_network.isAuthenticated) {
         unawaited(startBackgroundService());
+        // Remove old tokens only after migration succeeded.
+        await _database.clearUserTokens();
+
+        _user.remove('access_token');
+        _user.remove('refresh_token');
+      } else {
+        // A profile without a restorable credential is a logged-out account.
+        // Clear its private cached conversations instead of loading them into
+        // an unauthenticated app session.
+        await _database.logoutUser();
+        _user = {};
       }
-
-      // Remove old tokens only after migration succeeded.
-      await _database.clearUserTokens();
-
-      _user.remove('access_token');
-      _user.remove('refresh_token');
     }
 
     // Load contacts.
@@ -189,13 +203,21 @@ class ChatData extends ChangeNotifier {
       await _database.updateUser(session);
     } else {
       // A different account is logging in — clear previous user's cached data.
+      _sessionGeneration++;
+      stopBackgroundService();
+      _network.resetForAccountSwitch();
       await _database.logoutUser();
       _setRooms([]);
       _setContacts([]);
       _setMessages([]);
       _activeRoomId = null;
       _oldestServerMessageId = null;
+      _refreshRoomsInFlight = null;
+      _isFlushingMessages = false;
+      _isSyncingContacts = false;
+      _contactSyncRequested = false;
       await _database.insertUser(session);
+      await restartBackgroundService();
     }
 
     _user = session;
@@ -247,29 +269,48 @@ class ChatData extends ChangeNotifier {
 
   Future<void> addMessage(Map<String, dynamic> message) async {
     await _ready;
-    final id = await _database.insertMessage(message);
-    final updated = [
-      ..._messages,
-      {
-        "id": id,
-        "room_id": message["room_id"],
-        "sender_id": message["sender_id"],
-        "content": message["content"],
-        "created_at": normalizeTimestampString(message["created_at"]),
-      },
-    ]..sort(compareMessagesChronologically);
-    _setMessages(updated);
-    notifyListeners();
+    final roomId = _parseId(
+      message['room_id'] ?? message['room'] ?? message['roomId'],
+    );
+    final content =
+        (message['content'] ?? message['message'] ?? message['text'])
+            ?.toString();
+    if (roomId == null || content == null || content.trim().isEmpty) {
+      throw ArgumentError('A valid room and non-empty message are required.');
+    }
+
+    if (_parseId(
+          message['id'] ?? message['message_id'] ?? message['server_id'],
+        ) ==
+        null) {
+      await queueMessage(roomId, content);
+      return;
+    }
+
+    final sessionGeneration = _sessionGeneration;
+    final normalized = _normalizeMessage(message, fallbackRoomId: roomId);
+    if (normalized == null) {
+      throw ArgumentError('The message is missing required fields.');
+    }
+    await _database.upsertMessage(normalized);
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
+    await _database.updateRoomLastMessage(
+      roomId,
+      normalized['content'].toString(),
+      updatedAt: normalized['created_at']?.toString(),
+    );
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
+    await _refreshLocalRooms(sessionGeneration);
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
+    if ((_activeRoomId ?? _network.activeRoomId) == roomId) {
+      await _reloadActiveRoomMessages(roomId);
+    } else if (!_disposed && sessionGeneration == _sessionGeneration) {
+      notifyListeners();
+    }
   }
 
   Future<void> addRoom(Map<String, dynamic> room) async {
-    await _ready;
-    final id = await _database.insertRoom(room);
-    _setRooms([
-      {"id": id, "name": room["name"], "created_at": room["created_at"]},
-      ..._rooms,
-    ]);
-    notifyListeners();
+    await cacheRoom(room);
   }
 
   Future<void> refreshRooms() {
@@ -288,16 +329,26 @@ class ChatData extends ChangeNotifier {
   Future<void> _performRefreshRooms() async {
     await _ready;
     if (_disposed || !_network.isAuthenticated) return;
+    final sessionGeneration = _sessionGeneration;
+    final userId = _network.getUser();
 
     // 1. Get rooms from server.
     final remoteRooms = await _network.getUserRooms();
-    if (_disposed) return;
+    if (_disposed ||
+        sessionGeneration != _sessionGeneration ||
+        userId != _network.getUser()) {
+      return;
+    }
 
     // 2. Save or update all rooms in a single SQLite transaction.
     await _database.upsertRooms(remoteRooms);
 
     // 3. Read the updated local database.
     final localRooms = await _database.getRooms();
+    if (sessionGeneration != _sessionGeneration ||
+        userId != _network.getUser()) {
+      return;
+    }
     final updatedRooms = localRooms
         .map((room) => Map<String, dynamic>.from(room))
         .toList();
@@ -323,21 +374,25 @@ class ChatData extends ChangeNotifier {
   }
 
   void _handleIncomingRoom(Map<String, dynamic> raw) {
-    unawaited(_persistIncomingRoom(raw));
+    unawaited(_persistIncomingRoom(raw, _sessionGeneration));
   }
 
-  Future<void> _persistIncomingRoom(Map<String, dynamic> raw) async {
+  Future<void> _persistIncomingRoom(
+    Map<String, dynamic> raw,
+    int sessionGeneration,
+  ) async {
     try {
       await _ready;
-      if (_disposed) return;
+      if (_disposed || sessionGeneration != _sessionGeneration) return;
 
       final id = _parseId(raw['id'] ?? raw['room_id'] ?? raw['roomId']);
       final name = raw['name']?.toString().trim();
 
       if (id != null && name != null && name.isNotEmpty) {
         await _database.upsertRoom({...raw, 'id': id, 'name': name});
-        await _refreshLocalRooms();
-        if (!_disposed) {
+        if (_disposed || sessionGeneration != _sessionGeneration) return;
+        await _refreshLocalRooms(sessionGeneration);
+        if (!_disposed && sessionGeneration == _sessionGeneration) {
           notifyListeners();
         }
       }
@@ -368,7 +423,9 @@ class ChatData extends ChangeNotifier {
   }
 
   Future<void> addContact(Map<String, dynamic> contact) async {
+    final sessionGeneration = _sessionGeneration;
     await _ready;
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
 
     final name = contact['name']?.toString().trim() ?? '';
     final email = contact['email']?.toString().trim() ?? '';
@@ -377,6 +434,7 @@ class ChatData extends ChangeNotifier {
     }
 
     final existing = await _database.getContactByEmail(email);
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
     final id =
         _parseId(existing?['id']) ??
         -DateTime.now().toUtc().microsecondsSinceEpoch;
@@ -395,8 +453,10 @@ class ChatData extends ChangeNotifier {
     } else {
       await _database.updateContact(localContact);
     }
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
 
     final localContacts = await _database.getContacts();
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
     _setContacts(
       localContacts.map((item) => Map<String, dynamic>.from(item)).toList(),
     );
@@ -417,6 +477,7 @@ class ChatData extends ChangeNotifier {
       return;
     }
 
+    final sessionGeneration = _sessionGeneration;
     _isSyncingContacts = true;
     try {
       do {
@@ -424,18 +485,28 @@ class ChatData extends ChangeNotifier {
         await _syncContactsOnce();
       } while (_contactSyncRequested &&
           !_disposed &&
+          sessionGeneration == _sessionGeneration &&
           _network.isAuthenticated &&
           _network.hasInternet == true);
     } finally {
-      _isSyncingContacts = false;
+      if (sessionGeneration == _sessionGeneration) {
+        _isSyncingContacts = false;
+      }
     }
   }
 
   Future<void> _syncContactsOnce() async {
     try {
+      final sessionGeneration = _sessionGeneration;
+      final userId = _network.getUser();
       final pendingContacts = await _database.getPendingContacts();
       for (final contact in pendingContacts) {
-        if (_disposed || _network.hasInternet != true) break;
+        if (_disposed ||
+            sessionGeneration != _sessionGeneration ||
+            userId != _network.getUser() ||
+            _network.hasInternet != true) {
+          break;
+        }
 
         final name = contact['name']?.toString().trim() ?? '';
         final email = contact['email']?.toString().trim() ?? '';
@@ -446,7 +517,9 @@ class ChatData extends ChangeNotifier {
 
         try {
           final created = await _network.createContact(name, email);
-          if (created) {
+          if (created &&
+              sessionGeneration == _sessionGeneration &&
+              userId == _network.getUser()) {
             await _database.markContactSynced(email);
           }
         } catch (error) {
@@ -454,7 +527,10 @@ class ChatData extends ChangeNotifier {
         }
       }
 
-      if (!_disposed && _network.hasInternet == true) {
+      if (!_disposed &&
+          sessionGeneration == _sessionGeneration &&
+          userId == _network.getUser() &&
+          _network.hasInternet == true) {
         await refreshContacts();
       }
     } catch (error) {
@@ -464,17 +540,30 @@ class ChatData extends ChangeNotifier {
 
   Future<void> refreshContacts() async {
     await _ready;
+    if (_disposed || !_network.isAuthenticated) return;
+    final sessionGeneration = _sessionGeneration;
+    final userId = _network.getUser();
 
     // 1. Fetch contacts from Flask.
     final remoteContacts = await _network.getUserContacts();
+    if (_disposed ||
+        sessionGeneration != _sessionGeneration ||
+        userId != _network.getUser()) {
+      return;
+    }
 
     // 2. Save or update local records.
     for (final contact in remoteContacts) {
+      if (_disposed || sessionGeneration != _sessionGeneration) return;
       await _database.upsertContact(contact);
     }
 
     // 3. Read SQLite.
     final localContacts = await _database.getContacts();
+    if (sessionGeneration != _sessionGeneration ||
+        userId != _network.getUser()) {
+      return;
+    }
 
     // 4. Update Provider.
     _setContacts(
@@ -520,10 +609,15 @@ class ChatData extends ChangeNotifier {
 
   Future<void> logout() async {
     await _ready;
+    _sessionGeneration++;
+    _activeRoomGeneration++;
 
     // Clear secure tokens and disconnect Socket.IO.
     stopBackgroundService();
     await _network.logout();
+    // A service start may have been in flight when logout began. Stop again
+    // after secure tokens are cleared so it cannot remain active on old creds.
+    stopBackgroundService();
 
     // Remove saved user profile and cached data.
     await _database.logoutUser();
@@ -553,12 +647,7 @@ class ChatData extends ChangeNotifier {
     final index = _contacts.indexWhere((c) => c["id"] == id);
     if (index != -1) {
       final updated = List<Map<String, dynamic>>.from(_contacts);
-      updated[index] = {
-        "id": id,
-        "name": contact["name"],
-        "email": contact["email"],
-        "created_at": contact["created_at"],
-      };
+      updated[index] = {...updated[index], ...contact, 'id': id};
       _setContacts(updated);
       notifyListeners();
     }
@@ -570,11 +659,7 @@ class ChatData extends ChangeNotifier {
     final index = _rooms.indexWhere((r) => r["id"] == id);
     if (index != -1) {
       final updated = List<Map<String, dynamic>>.from(_rooms);
-      updated[index] = {
-        "id": id,
-        "name": room["name"],
-        "created_at": room["created_at"],
-      };
+      updated[index] = {...updated[index], ...room, 'id': id};
       _setRooms(updated);
       notifyListeners();
     }
@@ -588,6 +673,7 @@ class ChatData extends ChangeNotifier {
 
   void enterRoom(int roomId) {
     if (_activeRoomId != roomId) {
+      _activeRoomGeneration++;
       _setMessages([]);
     }
     _activeRoomId = roomId;
@@ -599,6 +685,7 @@ class ChatData extends ChangeNotifier {
 
   void leaveRoom(int roomId) {
     if (_activeRoomId == roomId) {
+      _activeRoomGeneration++;
       _activeRoomId = null;
       _setMessages([]);
       _oldestServerMessageId = null;
@@ -648,13 +735,19 @@ class ChatData extends ChangeNotifier {
   }
 
   void _handleIncomingMessage(Map<String, dynamic> raw) {
-    _incomingQueue = _incomingQueue.then((_) => _persistIncomingMessage(raw));
+    final sessionGeneration = _sessionGeneration;
+    _incomingQueue = _incomingQueue.then(
+      (_) => _persistIncomingMessage(raw, sessionGeneration),
+    );
   }
 
-  Future<void> _persistIncomingMessage(Map<String, dynamic> raw) async {
+  Future<void> _persistIncomingMessage(
+    Map<String, dynamic> raw,
+    int sessionGeneration,
+  ) async {
     try {
       await _ready;
-      if (_disposed) return;
+      if (_disposed || sessionGeneration != _sessionGeneration) return;
 
       final fallbackRoomId = _activeRoomId ?? _network.activeRoomId;
       final parsedRoomId = _parseId(
@@ -675,21 +768,25 @@ class ChatData extends ChangeNotifier {
               'Chat #$targetRoomId';
 
       await _database.upsertMessage(message);
+      if (_disposed || sessionGeneration != _sessionGeneration) return;
       await _database.updateRoomLastMessage(
         targetRoomId,
         message['content'].toString(),
         updatedAt: message['created_at']?.toString(),
       );
-      await _refreshLocalRooms();
+      if (_disposed || sessionGeneration != _sessionGeneration) return;
+      await _refreshLocalRooms(sessionGeneration);
+      if (_disposed || sessionGeneration != _sessionGeneration) return;
 
       final activeRoom = _activeRoomId ?? _network.activeRoomId;
       if (activeRoom == targetRoomId) {
         final localMessages = await _database.getMessages(targetRoomId);
-        _updateOldestMessageCursor(localMessages);
+        if (_disposed || sessionGeneration != _sessionGeneration) return;
+        _updateOldestMessageCursor(targetRoomId, localMessages);
         _setMessages(localMessages.map(_toUiMessage).toList());
       }
 
-      if (!_disposed) {
+      if (!_disposed && sessionGeneration == _sessionGeneration) {
         notifyListeners();
       }
 
@@ -701,8 +798,9 @@ class ChatData extends ChangeNotifier {
     }
   }
 
-  Future<void> _refreshLocalRooms() async {
+  Future<void> _refreshLocalRooms(int sessionGeneration) async {
     final localRooms = await _database.getRooms();
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
     _setRooms(
       localRooms.map((room) => Map<String, dynamic>.from(room)).toList(),
     );
@@ -722,16 +820,18 @@ class ChatData extends ChangeNotifier {
   }
 
   Future<void> loadCachedMessages(int roomId) async {
+    final sessionGeneration = _sessionGeneration;
     await _ready;
 
     final localMessages = await _database.getMessages(roomId);
-
-    _updateOldestMessageCursor(localMessages);
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
 
     if ((_activeRoomId ?? _network.activeRoomId) != roomId &&
         _activeRoomId != null) {
       return;
     }
+
+    _updateOldestMessageCursor(roomId, localMessages);
 
     _setMessages(localMessages.map(_toUiMessage).toList());
 
@@ -744,26 +844,42 @@ class ChatData extends ChangeNotifier {
     int roomId, {
     int? beforeId,
   }) async {
+    await _ready;
+    final sessionGeneration = _sessionGeneration;
+    final userId = _network.getUser();
     final page = await _network.getMessagesPage(
       roomId,
       limit: 50,
       beforeId: beforeId,
     );
 
+    if (_disposed ||
+        sessionGeneration != _sessionGeneration ||
+        userId != _network.getUser()) {
+      return _database.getMessages(roomId);
+    }
+
     final batch = _prepareServerMessageBatch(page.messages, roomId);
     await _database.upsertMessages(batch);
 
     final localMessages = await _database.getMessages(roomId);
-    _updateOldestMessageCursor(localMessages);
-    _hasMoreMessages = page.hasMore;
+    // Pagination state belongs to the visible room. A request for a room that
+    // was left while the request was in flight must not reset the new room's
+    // cursor or `hasMore` flag.
+    if ((_activeRoomId ?? _network.activeRoomId) == roomId) {
+      _updateOldestMessageCursor(roomId, localMessages);
+      _hasMoreMessages = page.hasMore;
+    }
 
     return localMessages;
   }
 
   Future<void> syncMessages(int roomId) async {
+    final sessionGeneration = _sessionGeneration;
     await _ready;
 
     final localMessages = await _syncMessagePage(roomId);
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
 
     if (localMessages.isNotEmpty) {
       final latest = localMessages.last;
@@ -774,7 +890,8 @@ class ChatData extends ChangeNotifier {
           latestContent,
           updatedAt: latest['created_at']?.toString(),
         );
-        await _refreshLocalRooms();
+        if (_disposed || sessionGeneration != _sessionGeneration) return;
+        await _refreshLocalRooms(sessionGeneration);
       }
     }
 
@@ -795,6 +912,7 @@ class ChatData extends ChangeNotifier {
       return;
     }
 
+    final roomGeneration = _activeRoomGeneration;
     _isLoadingOlder = true;
 
     if (!_disposed) {
@@ -816,7 +934,9 @@ class ChatData extends ChangeNotifier {
 
       rethrow;
     } finally {
-      _isLoadingOlder = false;
+      if (roomGeneration == _activeRoomGeneration) {
+        _isLoadingOlder = false;
+      }
 
       if (!_disposed) {
         notifyListeners();
@@ -825,19 +945,26 @@ class ChatData extends ChangeNotifier {
   }
 
   Future<void> cacheRoom(Map<String, dynamic> room) async {
+    final sessionGeneration = _sessionGeneration;
     await _ready;
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
 
     await _database.upsertRoom(room);
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
 
-    await _refreshLocalRooms();
+    await _refreshLocalRooms(sessionGeneration);
 
-    if (!_disposed) {
+    if (!_disposed && sessionGeneration == _sessionGeneration) {
       notifyListeners();
     }
   }
 
   Future<void> queueMessage(int roomId, String content) async {
+    final sessionGeneration = _sessionGeneration;
     await _ready;
+    if (_disposed || sessionGeneration != _sessionGeneration) {
+      throw StateError('Your session changed before the message was saved.');
+    }
 
     final text = content.trim();
 
@@ -849,6 +976,9 @@ class ChatData extends ChangeNotifier {
 
     if (userId == null) {
       throw StateError('You must be authenticated to send messages.');
+    }
+    if (roomId <= 0) {
+      throw ArgumentError.value(roomId, 'roomId', 'Must be a positive ID.');
     }
 
     final now = DateTime.now().toUtc();
@@ -879,13 +1009,16 @@ class ChatData extends ChangeNotifier {
 
     // Save before attempting network delivery.
     await _database.upsertMessage(queuedMessage);
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
     await _database.updateRoomLastMessage(
       roomId,
       text,
       updatedAt: queuedMessage['created_at']?.toString(),
     );
-    await _refreshLocalRooms();
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
+    await _refreshLocalRooms(sessionGeneration);
 
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
     await _reloadActiveRoomMessages(roomId);
 
     // Start delivery only when Socket.IO is connected.
@@ -895,12 +1028,13 @@ class ChatData extends ChangeNotifier {
   }
 
   Future<void> _reloadActiveRoomMessages(int roomId) async {
+    final sessionGeneration = _sessionGeneration;
     final currentActive = _activeRoomId ?? _network.activeRoomId;
     if (currentActive != roomId) return;
 
     final rows = await _database.getMessages(roomId);
 
-    if (_disposed) return;
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
 
     _setMessages(rows.map(_toUiMessage).toList());
 
@@ -913,6 +1047,8 @@ class ChatData extends ChangeNotifier {
     }
 
     _isFlushingMessages = true;
+    final sessionGeneration = _sessionGeneration;
+    final userId = _network.getUser();
 
     try {
       await _ready;
@@ -920,7 +1056,10 @@ class ChatData extends ChangeNotifier {
       final pendingMessages = await _database.getPendingMessages();
 
       for (final localMessage in pendingMessages) {
-        if (_disposed || !_network.isSocketConnected) {
+        if (_disposed ||
+            sessionGeneration != _sessionGeneration ||
+            userId != _network.getUser() ||
+            !_network.isSocketConnected) {
           break;
         }
 
@@ -947,6 +1086,12 @@ class ChatData extends ChangeNotifier {
           content,
           clientMessageId: clientMessageId,
         );
+
+        if (_disposed ||
+            sessionGeneration != _sessionGeneration ||
+            userId != _network.getUser()) {
+          break;
+        }
 
         final responseStatus = response['status']?.toString();
         final success = responseStatus == 'ok' || responseStatus == 'success';
@@ -999,14 +1144,19 @@ class ChatData extends ChangeNotifier {
     } catch (error) {
       debugPrint('Offline queue processing failed: $error');
     } finally {
-      _isFlushingMessages = false;
+      if (sessionGeneration == _sessionGeneration) {
+        _isFlushingMessages = false;
+      }
     }
   }
 
   Future<void> retryMessage(String clientMessageId) async {
+    final sessionGeneration = _sessionGeneration;
     await _ready;
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
 
     await _database.updateMessageDelivery(clientMessageId, 'pending');
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
 
     final activeRoom = _activeRoomId ?? _network.activeRoomId;
     if (activeRoom != null) {
@@ -1016,7 +1166,12 @@ class ChatData extends ChangeNotifier {
     await flushPendingMessages();
   }
 
-  void _updateOldestMessageCursor(List<Map<String, dynamic>> messages) {
+  void _updateOldestMessageCursor(
+    int roomId,
+    List<Map<String, dynamic>> messages,
+  ) {
+    if ((_activeRoomId ?? _network.activeRoomId) != roomId) return;
+
     final serverIds = messages
         .map((message) => _parseId(message['id']))
         .whereType<int>()

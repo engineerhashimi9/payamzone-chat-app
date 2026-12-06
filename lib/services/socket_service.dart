@@ -77,6 +77,7 @@ class SocketService {
     _socket = socket;
 
     socket.onConnect((_) {
+      if (!identical(_socket, socket)) return;
       debugPrint('Socket connected');
 
       _updateStatus(true);
@@ -88,11 +89,13 @@ class SocketService {
     });
 
     socket.onDisconnect((_) {
+      if (!identical(_socket, socket)) return;
       debugPrint('Socket disconnected');
       _updateStatus(false);
     });
 
     socket.on('connect_error', (error) {
+      if (!identical(_socket, socket)) return;
       debugPrint('Socket connection error: $error');
       _updateStatus(false);
 
@@ -106,12 +109,13 @@ class SocketService {
         // attempt a token refresh or expire the session cleanly.
         disconnect(preserveActiveRoom: true);
         if (!_authRejectedController.isClosed) {
-          _authRejectedController.add(error?.toString() ?? 'rejected');
+          _authRejectedController.add(token);
         }
       }
     });
 
     socket.on('new_message', (data) {
+      if (!identical(_socket, socket)) return;
       if (data is Map && !_messageController.isClosed) {
         _messageController.add(Map<String, dynamic>.from(data));
       }
@@ -119,6 +123,7 @@ class SocketService {
 
     for (final event in _roomLifecycleEvents) {
       socket.on(event, (data) {
+        if (!identical(_socket, socket)) return;
         if (data is Map && !_roomController.isClosed) {
           final payload = data['room'] is Map
               ? Map<String, dynamic>.from(data['room'] as Map)

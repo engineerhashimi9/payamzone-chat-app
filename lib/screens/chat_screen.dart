@@ -63,6 +63,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
     if (routeNetwork is! Network ||
         routeRoom is! int ||
+        routeRoom <= 0 ||
         routeNetwork.getUser() == null) {
       _isLoading = false;
       _loadError = 'Chat opened without an authenticated session.';

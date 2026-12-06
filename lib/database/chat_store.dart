@@ -227,7 +227,13 @@ class ChatDatabase implements ChatStore {
       throw ArgumentError('No fields provided for update.');
     }
 
-    return db.update(table, values, where: 'id = ?', whereArgs: [id]);
+    final updated = await db.update(
+      table,
+      values,
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    return updated == 0 ? -1 : id;
   }
   // --------------------------------------------------
   // ###### USER METHODS
@@ -291,10 +297,15 @@ class ChatDatabase implements ChatStore {
   Future<void> logoutUser() async {
     final db = await database;
 
-    await db.delete('user');
-    await db.delete('rooms');
-    await db.delete('contacts');
-    await db.delete('messages');
+    // Messages reference rooms with a foreign key, so delete children first.
+    // Keep the whole cleanup atomic to avoid leaving a half-logged-out cache
+    // if any delete fails.
+    await db.transaction((txn) async {
+      await txn.delete('messages');
+      await txn.delete('rooms');
+      await txn.delete('contacts');
+      await txn.delete('user');
+    });
   }
 
   @override
@@ -496,6 +507,26 @@ class ChatDatabase implements ChatStore {
       throw ArgumentError('Room name is required.');
     }
 
+    final existing = await db.query(
+      'rooms',
+      columns: ['updated_at'],
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (existing.isNotEmpty) {
+      final storedTime = parseServerDateTime(existing.first['updated_at']);
+      final incomingTime = parseServerDateTime(values['updated_at']);
+      if (storedTime != null &&
+          incomingTime != null &&
+          incomingTime.isBefore(storedTime)) {
+        // A room snapshot can be older than a message already received over
+        // the socket. Keep the fresher preview and activity timestamp.
+        values.remove('last_message');
+        values.remove('updated_at');
+      }
+    }
+
     // Remove optional null fields so SQLite defaults and existing values remain.
     values.removeWhere((key, value) => value == null);
 
@@ -537,15 +568,15 @@ class ChatDatabase implements ChatStore {
     String? updatedAt,
   }) async {
     final db = await database;
+    final normalizedUpdatedAt = normalizeTimestampString(updatedAt);
 
     await db.update(
       'rooms',
-      {
-        'last_message': lastMessage,
-        'updated_at': normalizeTimestampString(updatedAt),
-      },
-      where: 'id = ?',
-      whereArgs: [roomId],
+      {'last_message': lastMessage, 'updated_at': normalizedUpdatedAt},
+      // Socket events can arrive late or be replayed after reconnect. Do not
+      // let an older message move the room preview backwards in time.
+      where: 'id = ? AND (updated_at IS NULL OR updated_at <= ?)',
+      whereArgs: [roomId, normalizedUpdatedAt],
     );
   }
   // --------------------------------------------------

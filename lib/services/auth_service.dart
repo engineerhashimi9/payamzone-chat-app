@@ -21,7 +21,8 @@ class AuthSession {
 class AuthService {
   final ApiService _apiService;
   final FlutterSecureStorage _storage;
-  Future<String?>? _refreshInFlight;
+  final Map<String, Future<String?>> _refreshesInFlight = {};
+  Future<void> _credentialWriteQueue = Future.value();
 
   static const String _accessTokenKey = 'access_token';
   static const String _refreshTokenKey = 'refresh_token';
@@ -101,22 +102,42 @@ class AuthService {
     );
   }
 
-  Future<void> _saveTokens(
+  Future<bool> _saveTokens(
     String accessToken,
     String? refreshToken, {
     int? userId,
-  }) async {
-    await _storage.write(key: _accessTokenKey, value: accessToken);
+    String? expectedRefreshToken,
+    String? expectedUserId,
+  }) {
+    final operation = _credentialWriteQueue.then((_) async {
+      if (expectedRefreshToken != null) {
+        final currentRefreshToken = await _storage.read(key: _refreshTokenKey);
+        final currentUserId = await _storage.read(key: _userIdKey);
+        if (currentRefreshToken != expectedRefreshToken ||
+            currentUserId != expectedUserId) {
+          return false;
+        }
+      }
 
-    if (userId != null) {
-      await _storage.write(key: _userIdKey, value: userId.toString());
-    }
+      await _storage.write(key: _accessTokenKey, value: accessToken);
 
-    if (refreshToken != null && refreshToken.isNotEmpty) {
-      await _storage.write(key: _refreshTokenKey, value: refreshToken);
-    } else {
-      await _storage.delete(key: _refreshTokenKey);
-    }
+      if (refreshToken != null && refreshToken.isNotEmpty) {
+        await _storage.write(key: _refreshTokenKey, value: refreshToken);
+      } else {
+        await _storage.delete(key: _refreshTokenKey);
+      }
+
+      // Write the account marker last. If a login is interrupted midway, the
+      // old marker makes restoreSession reject the mixed credential set.
+      if (userId != null) {
+        await _storage.write(key: _userIdKey, value: userId.toString());
+      }
+      return true;
+    });
+    _credentialWriteQueue = operation
+        .then<void>((_) {})
+        .catchError((Object _) {});
+    return operation;
   }
 
   // Restore the session and migrate old SQLite tokens.
@@ -158,6 +179,13 @@ class AuthService {
     if (userId == null) return null;
 
     final storedUserId = await _storage.read(key: _userIdKey);
+    if (storedUserId != null && storedUserId != userId.toString()) {
+      // Secure storage may have been updated by a different account just
+      // before the app was interrupted. Never attach that token to this
+      // database profile.
+      await clearTokens();
+      return null;
+    }
     if (storedUserId != userId.toString()) {
       await _storage.write(key: _userIdKey, value: userId.toString());
     }
@@ -171,25 +199,25 @@ class AuthService {
     );
   }
 
-  Future<String?> refreshAccessToken() {
-    final existing = _refreshInFlight;
+  Future<String?> refreshAccessToken() async {
+    final refreshToken = await _storage.read(key: _refreshTokenKey);
+    if (refreshToken == null || refreshToken.isEmpty) return null;
+
+    final userId = await _storage.read(key: _userIdKey);
+    final refreshKey = '${userId ?? ''}:$refreshToken';
+    final existing = _refreshesInFlight[refreshKey];
     if (existing != null) return existing;
 
-    final future = _performRefresh();
-    _refreshInFlight = future;
+    final future = _performRefresh(refreshToken, userId);
+    _refreshesInFlight[refreshKey] = future;
     return future.whenComplete(() {
-      if (identical(_refreshInFlight, future)) {
-        _refreshInFlight = null;
+      if (identical(_refreshesInFlight[refreshKey], future)) {
+        _refreshesInFlight.remove(refreshKey);
       }
     });
   }
 
-  Future<String?> _performRefresh() async {
-    final refreshToken = await _storage.read(key: _refreshTokenKey);
-    if (refreshToken == null || refreshToken.isEmpty) {
-      return null;
-    }
-
+  Future<String?> _performRefresh(String refreshToken, String? userId) async {
     try {
       final response = await _apiService.post(
         'api/refresh',
@@ -215,7 +243,19 @@ class AuthService {
       final newRefreshToken =
           decoded['refresh_token']?.toString() ?? refreshToken;
 
-      await _saveTokens(newAccessToken, newRefreshToken);
+      final currentRefreshToken = await _storage.read(key: _refreshTokenKey);
+      final currentUserId = await _storage.read(key: _userIdKey);
+      if (currentRefreshToken != refreshToken || currentUserId != userId) {
+        return null;
+      }
+
+      final saved = await _saveTokens(
+        newAccessToken,
+        newRefreshToken,
+        expectedRefreshToken: refreshToken,
+        expectedUserId: userId,
+      );
+      if (!saved) return null;
       return newAccessToken;
     } catch (_) {
       return null;
@@ -223,8 +263,12 @@ class AuthService {
   }
 
   Future<void> clearTokens() async {
-    await _storage.delete(key: _accessTokenKey);
-    await _storage.delete(key: _refreshTokenKey);
-    await _storage.delete(key: _userIdKey);
+    final operation = _credentialWriteQueue.then((_) async {
+      await _storage.delete(key: _accessTokenKey);
+      await _storage.delete(key: _refreshTokenKey);
+      await _storage.delete(key: _userIdKey);
+    });
+    _credentialWriteQueue = operation.catchError((Object _) {});
+    await operation;
   }
 }
