@@ -291,4 +291,45 @@ void main() {
       expect(room202['last_message'], 'Ping!');
     },
   );
+
+  test(
+    'getRooms and updateRoomLastMessage handle sub-millisecond timestamps and batch contacts',
+    () async {
+      final store = ChatDatabase.forTest();
+      await store.upsertRooms([
+        {
+          'id': 1,
+          'name': 'Room A',
+          'created_at': '2026-12-01T05:00:00.123Z',
+          'last_message': 'Millisecond msg',
+        },
+        {
+          'id': 2,
+          'name': 'Room B',
+          'created_at': '2026-12-01T05:00:00.123456Z',
+          'last_message': 'Microsecond msg',
+        },
+      ]);
+
+      final rooms = await store.getRooms();
+      expect(rooms.map((r) => r['id']).toList(), [2, 1]);
+
+      // An older timestamp must not overwrite a newer room preview.
+      await store.updateRoomLastMessage(
+        2,
+        'Stale replayed ping',
+        updatedAt: '2026-12-01T05:00:00.123Z',
+      );
+      final updatedRoom2 = await store.getRoom(2);
+      expect(updatedRoom2?['last_message'], 'Microsecond msg');
+
+      await store.upsertContacts([
+        {'id': '11', 'name': 'Zara', 'email': 'zara@example.com'},
+        {'id': 12, 'name': 'Omar', 'email': 'omar@example.com'},
+      ]);
+      final contacts = await store.getContacts();
+      expect(contacts.length, 2);
+      expect(contacts.any((c) => c['id'] == 11), isTrue);
+    },
+  );
 }

@@ -102,6 +102,10 @@ class _PayamzoneAppState extends State<PayamzoneApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    updateBackgroundAppVisibility(
+      lifecycle == null || lifecycle == AppLifecycleState.resumed,
+    );
   }
 
   @override

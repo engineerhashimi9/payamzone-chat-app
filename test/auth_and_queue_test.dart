@@ -144,9 +144,44 @@ void main() {
         ..values['refresh_token'] = 'expired-refresh';
       final auth = AuthService(apiService: api, storage: storage);
 
-      final newToken = await auth.refreshAccessToken();
-      expect(newToken, isNull);
+      final result = await auth.refreshAccessTokenWithStatus();
+      expect(result.status, TokenRefreshStatus.unauthorized);
+      expect(result.accessToken, isNull);
+      expect(await auth.refreshAccessToken(), isNull);
     });
+
+    test(
+      'distinguishes transient refresh failure and adopts cross-isolate token',
+      () async {
+        var refreshHits = 0;
+        final client = MockClient((request) async {
+          refreshHits++;
+          return http.Response('Service Unavailable', 503);
+        });
+        final api = ApiService(baseUrl: 'https://example.com', client: client);
+        final storage = _InMemorySecureStorage()
+          ..values['user_id'] = '7'
+          ..values['access_token'] = 'access-1'
+          ..values['refresh_token'] = 'refresh-1';
+        final auth = AuthService(apiService: api, storage: storage);
+
+        final transient = await auth.refreshAccessTokenWithStatus(
+          failedToken: 'access-1',
+        );
+        expect(transient.status, TokenRefreshStatus.transientFailure);
+        expect(transient.accessToken, isNull);
+        expect(refreshHits, 1);
+
+        // Simulate the background isolate writing a rotated access token.
+        storage.values['access_token'] = 'access-from-bg';
+        final adopted = await auth.refreshAccessTokenWithStatus(
+          failedToken: 'access-1',
+        );
+        expect(adopted.status, TokenRefreshStatus.refreshed);
+        expect(adopted.accessToken, 'access-from-bg');
+        expect(refreshHits, 1);
+      },
+    );
   });
 
   group('ChatData offline queue and contacts', () {
@@ -202,7 +237,8 @@ void main() {
         await startBackgroundService();
         updateBackgroundAppVisibility(true);
         updateBackgroundAppVisibility(false);
-        stopBackgroundService();
+        await restartBackgroundService();
+        await stopBackgroundService();
       },
     );
   });

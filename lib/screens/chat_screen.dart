@@ -161,6 +161,10 @@ class _ChatScreenState extends State<ChatScreen> {
         _loadError = null;
       });
 
+      if (!showLoading && chatData.hasInternet == false) {
+        return;
+      }
+
       await chatData.syncMessages(roomId);
       if (!mounted) return;
 
@@ -448,7 +452,7 @@ class _ChatScreenState extends State<ChatScreen> {
         : parseIntId(
             previousMessage['author_id'] ?? previousMessage['sender_id'],
           );
-    final isMe = authorId == _currentUserId;
+    final isMe = authorId != null && authorId == _currentUserId;
     final isGroupedWithPrevious =
         !showDateHeader &&
         previousMessage != null &&

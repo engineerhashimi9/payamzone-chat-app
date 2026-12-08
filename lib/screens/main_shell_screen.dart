@@ -21,6 +21,7 @@ class MainShellScreen extends StatefulWidget {
 class _MainShellScreenState extends State<MainShellScreen>
     with WidgetsBindingObserver {
   int _selectedIndex = 0;
+  bool _isAppForeground = true;
   Timer? _roomSyncTimer;
   late final List<Widget> _pages;
 
@@ -38,18 +39,29 @@ class _MainShellScreenState extends State<MainShellScreen>
       const SettingsScreen(showAppBar: false),
     ];
 
-    // Periodically sync rooms in the foreground so rooms shared or created
-    // by other users appear automatically even without a push socket event.
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _isAppForeground =
+        lifecycle == null || lifecycle == AppLifecycleState.resumed;
+
+    // Periodically sync rooms only while foregrounded so the background service
+    // isolate handles background updates without duplicate network polling.
     _roomSyncTimer = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (!mounted) return;
+      if (!mounted || !_isAppForeground) return;
       unawaited(context.read<ChatData>().syncRoomsIfPossible());
     });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) {
-      unawaited(context.read<ChatData>().syncRoomsIfPossible());
+    if (state == AppLifecycleState.resumed) {
+      _isAppForeground = true;
+      if (mounted) {
+        unawaited(context.read<ChatData>().syncRoomsIfPossible());
+      }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _isAppForeground = false;
     }
   }
 

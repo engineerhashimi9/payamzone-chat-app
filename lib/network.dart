@@ -204,27 +204,34 @@ class Network {
     if (_disposed || _token != rejectedToken) return;
     final rejectedUserId = _id;
 
-    final refreshed = await _tryRefreshSession();
+    final result = await _tryRefreshSession(failedToken: rejectedToken);
     if (rejectedUserId != _id) return;
-    if (refreshed && !_disposed && _token.isNotEmpty) {
+    if (result.isSuccess && !_disposed && _token.isNotEmpty) {
       connectToServer();
-    } else if (!_disposed && _token == rejectedToken && isAuthenticated) {
+    } else if (result.status == TokenRefreshStatus.unauthorized &&
+        !_disposed &&
+        _token == rejectedToken &&
+        isAuthenticated) {
       // SocketService stops reconnecting after an authorization rejection.
-      // If refresh also fails, expire the unusable session instead of leaving
-      // the UI logged in with a permanently dead socket.
+      // Expire the session only when credentials are actually rejected, not on
+      // temporary network failures.
       _expireSession();
     }
   }
 
-  Future<bool> _tryRefreshSession() async {
-    if (_disposed) return false;
+  Future<TokenRefreshResult> _tryRefreshSession({String? failedToken}) async {
+    if (_disposed) return const TokenRefreshResult.transientFailure();
     final userId = _id;
-    final newToken = await _authService.refreshAccessToken();
-    if (_disposed || userId != _id || newToken == null || newToken.isEmpty) {
-      return false;
+    final result = await _authService.refreshAccessTokenWithStatus(
+      failedToken: failedToken ?? _token,
+    );
+    if (_disposed || userId != _id) {
+      return const TokenRefreshResult.transientFailure();
     }
-    _token = newToken;
-    return true;
+    if (result.isSuccess) {
+      _token = result.accessToken!;
+    }
+    return result;
   }
 
   void _expireSession() {
@@ -240,18 +247,32 @@ class Network {
     Future<http.Response> Function(String token) send,
   ) async {
     final requestUserId = _id;
-    var response = await send(_token);
-    if (response.statusCode == 401 &&
-        _token.isNotEmpty &&
-        requestUserId == _id) {
-      final refreshed = await _tryRefreshSession();
-      if (refreshed && requestUserId == _id) {
-        connectToServer();
-        response = await send(_token);
+    final initialToken = _token;
+    var response = await send(initialToken);
+    if (response.statusCode != 401 ||
+        initialToken.isEmpty ||
+        requestUserId != _id) {
+      return response;
+    }
+
+    // Another concurrent request may have already refreshed _token in memory.
+    if (_token.isNotEmpty && _token != initialToken) {
+      response = await send(_token);
+      if (response.statusCode != 401 || requestUserId != _id) {
+        return response;
       }
+    }
+
+    final result = await _tryRefreshSession(failedToken: _token);
+    if (result.isSuccess && requestUserId == _id) {
+      connectToServer();
+      response = await send(_token);
       if (response.statusCode == 401 && requestUserId == _id) {
         _expireSession();
       }
+    } else if (result.status == TokenRefreshStatus.unauthorized &&
+        requestUserId == _id) {
+      _expireSession();
     }
     return response;
   }
@@ -516,7 +537,7 @@ class Network {
       clientMessageId: effectiveClientMessageId,
     );
 
-    if (response['status'] == 'ok') {
+    if (response['status'] == 'ok' || response['status'] == 'success') {
       final rawMessage = response['message'];
 
       if (rawMessage is Map) {

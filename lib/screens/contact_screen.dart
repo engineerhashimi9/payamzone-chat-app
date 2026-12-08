@@ -258,10 +258,12 @@ class _ContactTileState extends State<ContactTile> {
         return;
       }
 
+      final isAlreadyCached = chatData.rooms.any((r) => r['id'] == roomId);
       await chatData.cacheRoom({
         'id': roomId,
         'name': widget.name,
-        'created_at': DateTime.now().toUtc().toIso8601String(),
+        if (!isAlreadyCached)
+          'created_at': DateTime.now().toUtc().toIso8601String(),
       });
       if (!mounted) return;
 

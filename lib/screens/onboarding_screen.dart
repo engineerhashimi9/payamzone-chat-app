@@ -26,6 +26,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
   late final Animation<double> _titleFade;
   late final Animation<double> _taglineFade;
   Timer? _navigationTimer;
+  late final Future<void> _sessionCheckFuture;
   bool? _isLoggedIn;
   bool _navigated = false;
 
@@ -71,7 +72,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     )..repeat();
 
     _entranceController.forward();
-    unawaited(_checkSavedSession(context.read<ChatData>()));
+    _sessionCheckFuture = _checkSavedSession(context.read<ChatData>());
     _navigationTimer = Timer(const Duration(seconds: 10), _openNextPage);
   }
 
@@ -93,6 +94,17 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     } else {
       Navigator.pushReplacementNamed(context, '/welcome');
     }
+  }
+
+  Future<void> _skipToNextPage() async {
+    if (!mounted || _navigated) return;
+    if (_isLoggedIn == null) {
+      await _sessionCheckFuture.timeout(
+        const Duration(milliseconds: 350),
+        onTimeout: () {},
+      );
+    }
+    _openNextPage();
   }
 
   @override
@@ -357,7 +369,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                           ),
                           const SizedBox(height: 10),
                           TextButton(
-                            onPressed: _openNextPage,
+                            onPressed: _skipToNextPage,
                             style: TextButton.styleFrom(
                               foregroundColor: palette.isDark
                                   ? Colors.white.withValues(alpha: 0.85)

@@ -1,6 +1,30 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'api_service.dart';
+
+enum TokenRefreshStatus { refreshed, unauthorized, transientFailure }
+
+class TokenRefreshResult {
+  final TokenRefreshStatus status;
+  final String? accessToken;
+
+  const TokenRefreshResult._({required this.status, this.accessToken});
+
+  const TokenRefreshResult.refreshed(String token)
+    : this._(status: TokenRefreshStatus.refreshed, accessToken: token);
+
+  const TokenRefreshResult.unauthorized()
+    : this._(status: TokenRefreshStatus.unauthorized);
+
+  const TokenRefreshResult.transientFailure()
+    : this._(status: TokenRefreshStatus.transientFailure);
+
+  bool get isSuccess =>
+      status == TokenRefreshStatus.refreshed &&
+      accessToken != null &&
+      accessToken!.isNotEmpty;
+}
 
 class AuthSession {
   final int userId;
@@ -21,7 +45,7 @@ class AuthSession {
 class AuthService {
   final ApiService _apiService;
   final FlutterSecureStorage _storage;
-  final Map<String, Future<String?>> _refreshesInFlight = {};
+  final Map<String, Future<TokenRefreshResult>> _refreshesInFlight = {};
   Future<void> _credentialWriteQueue = Future.value();
 
   static const String _accessTokenKey = 'access_token';
@@ -199,11 +223,32 @@ class AuthService {
     );
   }
 
-  Future<String?> refreshAccessToken() async {
-    final refreshToken = await _storage.read(key: _refreshTokenKey);
-    if (refreshToken == null || refreshToken.isEmpty) return null;
+  Future<String?> refreshAccessToken({String? failedToken}) async {
+    final result = await refreshAccessTokenWithStatus(failedToken: failedToken);
+    return result.accessToken;
+  }
 
+  Future<TokenRefreshResult> refreshAccessTokenWithStatus({
+    String? failedToken,
+  }) async {
     final userId = await _storage.read(key: _userIdKey);
+    final storedAccessToken = await _storage.read(key: _accessTokenKey);
+    if (failedToken != null &&
+        failedToken.isNotEmpty &&
+        storedAccessToken != null &&
+        storedAccessToken.isNotEmpty &&
+        storedAccessToken != failedToken) {
+      // Another isolate (for example the background service) already refreshed
+      // and persisted a newer access token; adopt it without consuming the
+      // rotating refresh token again.
+      return TokenRefreshResult.refreshed(storedAccessToken);
+    }
+
+    final refreshToken = await _storage.read(key: _refreshTokenKey);
+    if (refreshToken == null || refreshToken.isEmpty) {
+      return const TokenRefreshResult.unauthorized();
+    }
+
     final refreshKey = '${userId ?? ''}:$refreshToken';
     final existing = _refreshesInFlight[refreshKey];
     if (existing != null) return existing;
@@ -217,7 +262,10 @@ class AuthService {
     });
   }
 
-  Future<String?> _performRefresh(String refreshToken, String? userId) async {
+  Future<TokenRefreshResult> _performRefresh(
+    String refreshToken,
+    String? userId,
+  ) async {
     try {
       final response = await _apiService.post(
         'api/refresh',
@@ -225,19 +273,22 @@ class AuthService {
         token: refreshToken,
       );
 
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        return const TokenRefreshResult.unauthorized();
+      }
       if (response.statusCode != 200) {
-        return null;
+        return const TokenRefreshResult.transientFailure();
       }
 
       final decoded = jsonDecode(response.body);
       if (decoded is! Map<String, dynamic>) {
-        return null;
+        return const TokenRefreshResult.transientFailure();
       }
 
       final newAccessToken = (decoded['token'] ?? decoded['access_token'])
           ?.toString();
       if (newAccessToken == null || newAccessToken.isEmpty) {
-        return null;
+        return const TokenRefreshResult.transientFailure();
       }
 
       final newRefreshToken =
@@ -246,7 +297,13 @@ class AuthService {
       final currentRefreshToken = await _storage.read(key: _refreshTokenKey);
       final currentUserId = await _storage.read(key: _userIdKey);
       if (currentRefreshToken != refreshToken || currentUserId != userId) {
-        return null;
+        final latestAccessToken = await _storage.read(key: _accessTokenKey);
+        if (currentUserId == userId &&
+            latestAccessToken != null &&
+            latestAccessToken.isNotEmpty) {
+          return TokenRefreshResult.refreshed(latestAccessToken);
+        }
+        return const TokenRefreshResult.transientFailure();
       }
 
       final saved = await _saveTokens(
@@ -255,10 +312,19 @@ class AuthService {
         expectedRefreshToken: refreshToken,
         expectedUserId: userId,
       );
-      if (!saved) return null;
-      return newAccessToken;
+      if (!saved) {
+        final latestAccessToken = await _storage.read(key: _accessTokenKey);
+        final latestUserId = await _storage.read(key: _userIdKey);
+        if (latestUserId == userId &&
+            latestAccessToken != null &&
+            latestAccessToken.isNotEmpty) {
+          return TokenRefreshResult.refreshed(latestAccessToken);
+        }
+        return const TokenRefreshResult.transientFailure();
+      }
+      return TokenRefreshResult.refreshed(newAccessToken);
     } catch (_) {
-      return null;
+      return const TokenRefreshResult.transientFailure();
     }
   }
 

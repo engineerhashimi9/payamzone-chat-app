@@ -117,9 +117,9 @@ class ChatData extends ChangeNotifier {
     await _ready;
     _sessionGeneration++;
     _activeRoomGeneration++;
-    stopBackgroundService();
+    await stopBackgroundService();
     await _network.logout();
-    stopBackgroundService();
+    await stopBackgroundService();
     await _database.logoutUser();
     _user = {};
     _setRooms([]);
@@ -204,7 +204,7 @@ class ChatData extends ChangeNotifier {
     } else {
       // A different account is logging in — clear previous user's cached data.
       _sessionGeneration++;
-      stopBackgroundService();
+      await stopBackgroundService();
       _network.resetForAccountSwitch();
       await _database.logoutUser();
       _setRooms([]);
@@ -552,11 +552,9 @@ class ChatData extends ChangeNotifier {
       return;
     }
 
-    // 2. Save or update local records.
-    for (final contact in remoteContacts) {
-      if (_disposed || sessionGeneration != _sessionGeneration) return;
-      await _database.upsertContact(contact);
-    }
+    // 2. Save or update local records in one transaction.
+    await _database.upsertContacts(remoteContacts);
+    if (_disposed || sessionGeneration != _sessionGeneration) return;
 
     // 3. Read SQLite.
     final localContacts = await _database.getContacts();
@@ -613,11 +611,11 @@ class ChatData extends ChangeNotifier {
     _activeRoomGeneration++;
 
     // Clear secure tokens and disconnect Socket.IO.
-    stopBackgroundService();
+    await stopBackgroundService();
     await _network.logout();
     // A service start may have been in flight when logout began. Stop again
     // after secure tokens are cleared so it cannot remain active on old creds.
-    stopBackgroundService();
+    await stopBackgroundService();
 
     // Remove saved user profile and cached data.
     await _database.logoutUser();

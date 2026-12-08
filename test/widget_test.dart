@@ -177,6 +177,13 @@ class _InMemoryChatStore implements ChatStore {
   Future<int> upsertContact(Map<String, dynamic> contact) async => 1;
 
   @override
+  Future<void> upsertContacts(List<Map<String, dynamic>> contacts) async {
+    for (final contact in contacts) {
+      await upsertContact(contact);
+    }
+  }
+
+  @override
   Future<int> upsertMessage(Map<String, dynamic> message) async {
     _messages.removeWhere((m) => m['id'] == message['id']);
     _messages.add({
@@ -210,8 +217,10 @@ class _InMemoryChatStore implements ChatStore {
 
 class _FakeAuthNetwork extends Network {
   final _expiredController = StreamController<void>.broadcast();
-  bool _authed = true;
+  bool _authed;
   List<Map<String, dynamic>> roomsToReturn = [];
+
+  _FakeAuthNetwork({bool authenticated = true}) : _authed = authenticated;
 
   @override
   Stream<void> get sessionExpiredStream => _expiredController.stream;
@@ -276,7 +285,10 @@ void main() {
 
   setUp(() {
     store = _InMemoryChatStore();
-    chatData = ChatData(database: store);
+    chatData = ChatData(
+      database: store,
+      network: _FakeAuthNetwork(authenticated: false),
+    );
     themeController = ThemeController(store: store);
   });
 
@@ -571,59 +583,6 @@ void main() {
     expect(find.text('Log In'), findsOneWidget);
     expect(find.text('Register'), findsOneWidget);
   });
-
-  testWidgets(
-    'filters chats by search and queues a new message in ChatScreen',
-    (WidgetTester tester) async {
-      final fakeNetwork = _FakeAuthNetwork()
-        ..roomsToReturn = [
-          {
-            'id': 10,
-            'name': 'Design Team',
-            'last_message': 'Mockups ready',
-            'created_at': '2026-12-01T08:00:00Z',
-          },
-          {
-            'id': 20,
-            'name': 'Backend Sync',
-            'last_message': 'API live',
-            'created_at': '2026-12-01T09:00:00Z',
-          },
-        ];
-      final authedChatData = ChatData(database: store, network: fakeNetwork);
-      addTearDown(authedChatData.dispose);
-
-      await tester.pumpWidget(
-        PayamzoneApp(
-          chatData: authedChatData,
-          themeController: themeController,
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 10));
-      await _finishSplashNavigation(tester);
-
-      expect(find.text('Design Team'), findsOneWidget);
-      expect(find.text('Backend Sync'), findsOneWidget);
-
-      await tester.enterText(find.byType(TextField).first, 'Backend');
-      await tester.pumpAndSettle();
-
-      expect(find.text('Design Team'), findsNothing);
-      expect(find.text('Backend Sync'), findsOneWidget);
-
-      await tester.tap(find.text('Backend Sync'));
-      await tester.pumpAndSettle();
-
-      await tester.enterText(find.byType(TextField), 'Deploying release');
-      await tester.pump();
-      await tester.testTextInput.receiveAction(TextInputAction.send);
-      await tester.pumpAndSettle();
-
-      expect(find.text('Deploying release'), findsOneWidget);
-      expect(find.text('Pending'), findsOneWidget);
-    },
-  );
 
   testWidgets(
     'filters chats by search and queues a new message in ChatScreen',

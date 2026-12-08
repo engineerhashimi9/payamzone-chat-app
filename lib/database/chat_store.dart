@@ -52,6 +52,7 @@ abstract interface class ChatStore {
   Future<void> upsertRooms(List<Map<String, dynamic>> rooms);
 
   Future<int> upsertContact(Map<String, dynamic> contact);
+  Future<void> upsertContacts(List<Map<String, dynamic>> contacts);
 
   Future<String?> getSetting(String key);
   Future<void> setSetting(String key, String value);
@@ -372,13 +373,13 @@ class ChatDatabase implements ChatStore {
     return _updateRecord('contacts', contact);
   }
 
-  @override
-  Future<int> upsertContact(Map<String, dynamic> contact) async {
-    final db = await database;
+  Future<int> _upsertContactTxn(
+    Transaction txn,
+    Map<String, dynamic> contact,
+  ) async {
+    final id = parseIntId(contact['id']);
 
-    final id = contact['id'];
-
-    if (id is! int) {
+    if (id == null) {
       throw ArgumentError('Contact must have a valid server ID.');
     }
 
@@ -391,39 +392,54 @@ class ChatDatabase implements ChatStore {
       'created_at': contact['created_at'],
     };
 
-    if (values['name'] == null || values['email'] == null) {
+    if (values['name'] == null || email == null || email.isEmpty) {
       throw ArgumentError('Contact name and email are required.');
     }
 
     values.removeWhere((key, value) => value == null);
 
-    return db.transaction((txn) async {
-      final byId = await txn.query(
-        'contacts',
-        where: 'id = ?',
-        whereArgs: [id],
-        limit: 1,
-      );
+    final byId = await txn.query(
+      'contacts',
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
 
-      if (byId.isNotEmpty) {
-        await txn.update('contacts', values, where: 'id = ?', whereArgs: [id]);
-        return id;
-      }
-
-      final byEmail = await txn.query(
-        'contacts',
-        where: 'LOWER(email) = LOWER(?)',
-        whereArgs: [email],
-        limit: 1,
-      );
-
-      if (byEmail.isNotEmpty) {
-        final localId = byEmail.first['id'];
-        await txn.delete('contacts', where: 'id = ?', whereArgs: [localId]);
-      }
-
-      await txn.insert('contacts', {'id': id, ...values});
+    if (byId.isNotEmpty) {
+      await txn.update('contacts', values, where: 'id = ?', whereArgs: [id]);
       return id;
+    }
+
+    final byEmail = await txn.query(
+      'contacts',
+      where: 'LOWER(email) = LOWER(?)',
+      whereArgs: [email],
+      limit: 1,
+    );
+
+    if (byEmail.isNotEmpty) {
+      final localId = byEmail.first['id'];
+      await txn.delete('contacts', where: 'id = ?', whereArgs: [localId]);
+    }
+
+    await txn.insert('contacts', {'id': id, ...values});
+    return id;
+  }
+
+  @override
+  Future<int> upsertContact(Map<String, dynamic> contact) async {
+    final db = await database;
+    return db.transaction((txn) => _upsertContactTxn(txn, contact));
+  }
+
+  @override
+  Future<void> upsertContacts(List<Map<String, dynamic>> contacts) async {
+    if (contacts.isEmpty) return;
+    final db = await database;
+    await db.transaction((txn) async {
+      for (final contact in contacts) {
+        await _upsertContactTxn(txn, contact);
+      }
     });
   }
 
@@ -460,10 +476,25 @@ class ChatDatabase implements ChatStore {
   Future<List<Map<String, dynamic>>> getRooms() async {
     final db = await database;
 
-    return db.query(
+    final rows = await db.query(
       'rooms',
       orderBy: 'COALESCE(updated_at, created_at) DESC, id DESC',
     );
+    final sorted = rows.map((row) => Map<String, dynamic>.from(row)).toList()
+      ..sort((a, b) {
+        final aTime = parseServerDateTime(a['updated_at'] ?? a['created_at']);
+        final bTime = parseServerDateTime(b['updated_at'] ?? b['created_at']);
+        if (aTime != null && bTime != null) {
+          final order = bTime.compareTo(aTime);
+          if (order != 0) return order;
+        } else if (aTime != null || bTime != null) {
+          return bTime != null ? 1 : -1;
+        }
+        final aId = parseIntId(a['id']) ?? 0;
+        final bId = parseIntId(b['id']) ?? 0;
+        return bId.compareTo(aId);
+      });
+    return sorted;
   }
 
   @override
@@ -569,15 +600,34 @@ class ChatDatabase implements ChatStore {
   }) async {
     final db = await database;
     final normalizedUpdatedAt = normalizeTimestampString(updatedAt);
+    final incomingTime = parseServerDateTime(normalizedUpdatedAt);
 
-    await db.update(
-      'rooms',
-      {'last_message': lastMessage, 'updated_at': normalizedUpdatedAt},
-      // Socket events can arrive late or be replayed after reconnect. Do not
-      // let an older message move the room preview backwards in time.
-      where: 'id = ? AND (updated_at IS NULL OR updated_at <= ?)',
-      whereArgs: [roomId, normalizedUpdatedAt],
-    );
+    await db.transaction((txn) async {
+      final existing = await txn.query(
+        'rooms',
+        columns: ['updated_at'],
+        where: 'id = ?',
+        whereArgs: [roomId],
+        limit: 1,
+      );
+      if (existing.isEmpty) return;
+
+      final storedTime = parseServerDateTime(existing.first['updated_at']);
+      if (storedTime != null &&
+          incomingTime != null &&
+          incomingTime.isBefore(storedTime)) {
+        // Socket events can arrive late or be replayed after reconnect. Do not
+        // let an older message move the room preview backwards in time.
+        return;
+      }
+
+      await txn.update(
+        'rooms',
+        {'last_message': lastMessage, 'updated_at': normalizedUpdatedAt},
+        where: 'id = ?',
+        whereArgs: [roomId],
+      );
+    });
   }
   // --------------------------------------------------
   // MESSAGE METHODS
