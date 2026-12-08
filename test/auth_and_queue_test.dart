@@ -142,6 +142,8 @@ void main() {
       });
       final api = ApiService(baseUrl: 'https://example.com', client: client);
       final storage = _InMemorySecureStorage()
+        ..values['user_id'] = '7'
+        ..values['access_token'] = 'expired-access'
         ..values['refresh_token'] = 'expired-refresh';
       final auth = AuthService(apiService: api, storage: storage);
 
@@ -150,6 +152,31 @@ void main() {
       expect(result.accessToken, isNull);
       expect(await auth.refreshAccessToken(), isNull);
     });
+
+    test(
+      'empty refresh_token string in refresh response preserves stored refresh_token',
+      () async {
+        final client = MockClient((request) async {
+          return http.Response(
+            jsonEncode({'access_token': 'fresh-access', 'refresh_token': ''}),
+            200,
+          );
+        });
+        final api = ApiService(baseUrl: 'https://example.com', client: client);
+        final storage = _InMemorySecureStorage()
+          ..values['user_id'] = '7'
+          ..values['access_token'] = 'old-access'
+          ..values['refresh_token'] = 'keep-refresh';
+        final auth = AuthService(apiService: api, storage: storage);
+
+        final result = await auth.refreshAccessTokenWithStatus(
+          failedToken: 'old-access',
+        );
+        expect(result.status, TokenRefreshStatus.refreshed);
+        expect(result.accessToken, 'fresh-access');
+        expect(storage.values['refresh_token'], 'keep-refresh');
+      },
+    );
 
     test(
       'distinguishes transient refresh failure and adopts cross-isolate token',

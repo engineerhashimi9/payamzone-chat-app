@@ -113,7 +113,10 @@ class AuthService {
       );
     }
 
-    final refreshToken = decoded['refresh_token']?.toString();
+    final rawRefresh = decoded['refresh_token']?.toString().trim();
+    final refreshToken = (rawRefresh == null || rawRefresh.isEmpty)
+        ? null
+        : rawRefresh;
 
     await _saveTokens(accessToken, refreshToken, userId: userId);
 
@@ -287,6 +290,8 @@ class AuthService {
     final tokenRotated =
         currentRefreshToken != null && currentRefreshToken != refreshTokenSent;
     final accessUpdated =
+        failedToken != null &&
+        failedToken.isNotEmpty &&
         latestAccessToken != null &&
         latestAccessToken.isNotEmpty &&
         latestAccessToken != failedToken;
@@ -336,8 +341,10 @@ class AuthService {
         return const TokenRefreshResult.transientFailure();
       }
 
-      final newRefreshToken =
-          decoded['refresh_token']?.toString() ?? refreshToken;
+      final rawRefresh = decoded['refresh_token']?.toString().trim();
+      final newRefreshToken = (rawRefresh != null && rawRefresh.isNotEmpty)
+          ? rawRefresh
+          : refreshToken;
 
       final currentRefreshToken = await _storage.read(key: _refreshTokenKey);
       final currentUserId = await _storage.read(key: _userIdKey);

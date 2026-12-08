@@ -113,7 +113,7 @@ class ChatDatabase implements ChatStore {
 
     return openDatabase(
       path,
-      version: 5,
+      version: 6,
       singleInstance: _customPath == null,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
@@ -241,16 +241,6 @@ class ChatDatabase implements ChatStore {
     if (oldVersion < 5) {
       // sqflite already runs onUpgrade inside an active transaction; nested
       // db.transaction() calls would deadlock waiting on the outer transaction.
-      final roomColumns = await db.rawQuery('PRAGMA table_info(rooms)');
-      final hasPeerEmail = roomColumns.any(
-        (col) => col['name']?.toString() == 'peer_email',
-      );
-      if (!hasPeerEmail) {
-        await db.execute(
-          'ALTER TABLE rooms ADD COLUMN peer_email TEXT DEFAULT NULL',
-        );
-      }
-
       // Remove any orphaned messages before enabling ON DELETE CASCADE.
       await db.execute(
         'DELETE FROM messages WHERE room_id NOT IN (SELECT id FROM rooms)',
@@ -288,6 +278,17 @@ class ChatDatabase implements ChatStore {
         ON messages(client_message_id)
       ''');
       await _createPerformanceIndexes(db);
+    }
+    if (oldVersion < 6) {
+      final roomColumns = await db.rawQuery('PRAGMA table_info(rooms)');
+      final hasPeerEmail = roomColumns.any(
+        (col) => col['name']?.toString() == 'peer_email',
+      );
+      if (!hasPeerEmail) {
+        await db.execute(
+          'ALTER TABLE rooms ADD COLUMN peer_email TEXT DEFAULT NULL',
+        );
+      }
     }
   }
 
@@ -473,7 +474,7 @@ class ChatDatabase implements ChatStore {
     final values = <String, dynamic>{
       'name': contact['name'],
       'email': email,
-      'is_contact': contact['is_contact'] ?? 0,
+      'is_contact': contact['is_contact'],
       'sync_status': 'synced',
       'created_at': contact['created_at'],
     };
@@ -660,7 +661,7 @@ class ChatDatabase implements ChatStore {
 
     final values = <String, dynamic>{
       'name': room['name'],
-      'is_group': room['is_group'] ?? 0,
+      'is_group': room['is_group'],
       'last_message': room['last_message'],
       'created_at': normalizedCreatedAt,
       'updated_at': normalizedUpdatedAt,

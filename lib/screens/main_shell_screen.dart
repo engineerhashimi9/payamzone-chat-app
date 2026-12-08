@@ -54,10 +54,6 @@ class _MainShellScreenState extends State<MainShellScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       setNotificationTapHandler(_handleNotificationRoomTap);
-      final pendingRoomId = takePendingNotificationRoomId();
-      if (pendingRoomId != null) {
-        _handleNotificationRoomTap(pendingRoomId);
-      }
     });
   }
 

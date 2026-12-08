@@ -334,7 +334,16 @@ void main() {
       expect(contacts.any((c) => c['id'] == 11), isTrue);
 
       // Stub rooms without timestamps should allow server previews to populate.
-      await store.upsertRoom({'id': 30, 'name': 'Stub Room'});
+      await store.upsertRoom({'id': 30, 'name': 'Stub Room', 'is_group': 1});
+      await store.upsertRoom({
+        'id': 30,
+        'name': 'Stub Room Renamed',
+        'peer_email': 'peer@example.com',
+      });
+      final preservedGroup = await store.getRoom(30);
+      expect(preservedGroup?['is_group'], 1);
+      expect(preservedGroup?['peer_email'], 'peer@example.com');
+
       await store.upsertRooms([
         {
           'id': 30,

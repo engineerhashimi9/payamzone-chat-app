@@ -655,11 +655,9 @@ class ChatData extends ChangeNotifier {
     await _ready;
     _sessionGeneration++;
     _activeRoomGeneration++;
+    clearPendingNotificationRoomId();
 
     // Clear secure tokens and disconnect Socket.IO.
-    _sessionGeneration++;
-    _activeRoomGeneration++;
-    clearPendingNotificationRoomId();
 
     await stopBackgroundService();
     await _network.logout();

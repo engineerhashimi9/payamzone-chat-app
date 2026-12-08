@@ -241,10 +241,12 @@ Future<void> onStart(ServiceInstance service) async {
   final client = http.Client();
 
   String token = await storage.read(key: 'access_token') ?? '';
+  final initialRefreshToken = await storage.read(key: 'refresh_token');
   int? userId = _parseId(await storage.read(key: 'user_id'));
 
-  if (token.isEmpty) {
-    debugPrint('[Payamzone Background] No access token found.');
+  if (token.isEmpty &&
+      (initialRefreshToken == null || initialRefreshToken.isEmpty)) {
+    debugPrint('[Payamzone Background] No credentials found.');
     client.close();
     await service.stopSelf();
     return;
@@ -312,7 +314,8 @@ Future<void> onStart(ServiceInstance service) async {
       }
 
       final storedAccessToken = await storage.read(key: 'access_token');
-      if (storedAccessToken != null &&
+      if (failedToken.isNotEmpty &&
+          storedAccessToken != null &&
           storedAccessToken.isNotEmpty &&
           storedAccessToken != failedToken) {
         return _BackgroundRefreshResult.updated(
@@ -347,7 +350,8 @@ Future<void> onStart(ServiceInstance service) async {
         if (currentUserId == storedUserId &&
             currentAccess != null &&
             currentAccess.isNotEmpty &&
-            (currentRefresh != refreshToken || currentAccess != failedToken)) {
+            (currentRefresh != refreshToken ||
+                (failedToken.isNotEmpty && currentAccess != failedToken))) {
           return _BackgroundRefreshResult.updated(
             currentAccess,
             userId: parsedStoredUserId,
@@ -394,7 +398,7 @@ Future<void> onStart(ServiceInstance service) async {
         return const _BackgroundRefreshResult.transientFailure();
       }
 
-      final newRefreshToken = decoded['refresh_token']?.toString();
+      final newRefreshToken = decoded['refresh_token']?.toString().trim();
       await storage.write(key: 'access_token', value: newToken);
       if (newRefreshToken != null && newRefreshToken.isNotEmpty) {
         await storage.write(key: 'refresh_token', value: newRefreshToken);
@@ -610,6 +614,38 @@ Future<void> onStart(ServiceInstance service) async {
   };
 
   connectSocket = () async {
+    if (stopped || appIsForeground) return;
+
+    final storedUserId = await storage.read(key: 'user_id');
+    final parsedUserId = _parseId(storedUserId);
+    if (storedUserId == null ||
+        storedUserId.isEmpty ||
+        (userId != null && parsedUserId != userId)) {
+      await shutdown();
+      return;
+    }
+
+    final latestAccess = await storage.read(key: 'access_token');
+    if (latestAccess != null && latestAccess.isNotEmpty) {
+      token = latestAccess;
+    } else {
+      token = '';
+      final refreshResult = await refreshAccessToken(failedToken: '');
+      if (stopped || appIsForeground) return;
+      if (refreshResult.status == _BackgroundRefreshStatus.unauthorized) {
+        await shutdown();
+        return;
+      }
+      if (refreshResult.status == _BackgroundRefreshStatus.transientFailure ||
+          refreshResult.token == null ||
+          refreshResult.token!.isEmpty) {
+        updateServiceStatus('Reconnecting to your chats...');
+        scheduleSocketReconnect();
+        return;
+      }
+      token = refreshResult.token!;
+    }
+
     if (stopped || appIsForeground || token.isEmpty) return;
 
     authRetryTimer?.cancel();
@@ -694,22 +730,34 @@ Future<void> onStart(ServiceInstance service) async {
     newSocket.connect();
   };
 
+  final initialVisibilityCompleter = Completer<void>();
+
   visibilitySubscription = service.on('appVisibility').listen((event) {
     final foreground = event?['foreground'];
-    if (foreground is bool && foreground != appIsForeground) {
+    if (foreground is bool) {
+      final changed = foreground != appIsForeground;
       appIsForeground = foreground;
-      if (foreground) {
-        // Keep a single active Socket.IO connection in the foreground isolate
-        // to eliminate dual socket traffic and token-refresh races.
-        authRetryTimer?.cancel();
-        authRetryTimer = null;
-        socket?.disconnect();
-        socket?.dispose();
-        socket = null;
-        joinedRoomIds.clear();
-        updateServiceStatus('Connected in app');
-      } else {
-        unawaited(connectSocket());
+      if (!initialVisibilityCompleter.isCompleted) {
+        initialVisibilityCompleter.complete();
+        if (foreground) {
+          updateServiceStatus('Connected in app');
+        }
+        return;
+      }
+      if (changed) {
+        if (foreground) {
+          // Keep a single active Socket.IO connection in the foreground isolate
+          // to eliminate dual socket traffic and token-refresh races.
+          authRetryTimer?.cancel();
+          authRetryTimer = null;
+          socket?.disconnect();
+          socket?.dispose();
+          socket = null;
+          joinedRoomIds.clear();
+          updateServiceStatus('Connected in app');
+        } else {
+          unawaited(connectSocket());
+        }
       }
     }
   });
@@ -718,11 +766,15 @@ Future<void> onStart(ServiceInstance service) async {
     await shutdown();
   });
 
-  // Ask the UI isolate (if running) for the latest visibility state now that
-  // the `appVisibility` listener is registered.
+  // Ask the UI isolate (if running) for the latest visibility state and allow a
+  // brief handshake window so we never open a duplicate foreground socket.
   service.invoke('requestAppVisibility');
+  await initialVisibilityCompleter.future.timeout(
+    const Duration(milliseconds: 200),
+    onTimeout: () {},
+  );
 
-  if (!appIsForeground) {
+  if (!stopped && !appIsForeground) {
     await connectSocket();
   }
 
