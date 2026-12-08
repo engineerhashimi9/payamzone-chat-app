@@ -48,6 +48,8 @@ StreamSubscription<Map<String, dynamic>?>? _visibilityRequestSubscription;
 bool Function(int roomId)? _notificationTapHandler;
 int? _pendingNotificationRoomId;
 
+bool get hasPendingNotificationRoom => _pendingNotificationRoomId != null;
+
 void setNotificationTapHandler(bool Function(int roomId)? handler) {
   _notificationTapHandler = handler;
   if (handler != null && _pendingNotificationRoomId != null) {
@@ -731,34 +733,30 @@ Future<void> onStart(ServiceInstance service) async {
   };
 
   final initialVisibilityCompleter = Completer<void>();
+  var startupCompleted = false;
 
   visibilitySubscription = service.on('appVisibility').listen((event) {
     final foreground = event?['foreground'];
-    if (foreground is bool) {
-      final changed = foreground != appIsForeground;
-      appIsForeground = foreground;
-      if (!initialVisibilityCompleter.isCompleted) {
-        initialVisibilityCompleter.complete();
-        if (foreground) {
-          updateServiceStatus('Connected in app');
-        }
-        return;
-      }
-      if (changed) {
-        if (foreground) {
-          // Keep a single active Socket.IO connection in the foreground isolate
-          // to eliminate dual socket traffic and token-refresh races.
-          authRetryTimer?.cancel();
-          authRetryTimer = null;
-          socket?.disconnect();
-          socket?.dispose();
-          socket = null;
-          joinedRoomIds.clear();
-          updateServiceStatus('Connected in app');
-        } else {
-          unawaited(connectSocket());
-        }
-      }
+    if (foreground is! bool) return;
+
+    appIsForeground = foreground;
+    if (!initialVisibilityCompleter.isCompleted) {
+      initialVisibilityCompleter.complete();
+    }
+    if (stopped) return;
+
+    if (foreground) {
+      // Keep a single active Socket.IO connection in the foreground isolate,
+      // even if this event arrives after the initial 200ms startup timeout.
+      authRetryTimer?.cancel();
+      authRetryTimer = null;
+      socket?.disconnect();
+      socket?.dispose();
+      socket = null;
+      joinedRoomIds.clear();
+      updateServiceStatus('Connected in app');
+    } else if (startupCompleted && socket == null) {
+      unawaited(connectSocket());
     }
   });
 
@@ -774,8 +772,12 @@ Future<void> onStart(ServiceInstance service) async {
     onTimeout: () {},
   );
 
-  if (!stopped && !appIsForeground) {
+  startupCompleted = true;
+  if (stopped) return;
+
+  if (!appIsForeground) {
     await connectSocket();
+    if (stopped) return;
   }
 
   roomSyncTimer = Timer.periodic(

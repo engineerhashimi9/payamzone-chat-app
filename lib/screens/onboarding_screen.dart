@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../constants.dart';
 import '../database/chat_data.dart';
+import '../services/background_service.dart';
 import '../theme/app_theme.dart';
 
 class OnboardingScreen extends StatefulWidget {
@@ -83,6 +84,12 @@ class _OnboardingScreenState extends State<OnboardingScreen>
   Future<void> _checkSavedSession(ChatData chatData) async {
     try {
       _isLoggedIn = await chatData.userLoggedIn();
+      if (_isLoggedIn == true &&
+          hasPendingNotificationRoom &&
+          mounted &&
+          !_navigated) {
+        _openNextPage();
+      }
     } catch (error) {
       debugPrint('Checking saved session failed: $error');
     }

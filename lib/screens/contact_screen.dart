@@ -273,7 +273,7 @@ class _ContactTileState extends State<ContactTile> {
           );
         }
         if (cachedRoom.isNotEmpty && cachedRoom.first['id'] is int) {
-          Navigator.pushNamed(
+          await Navigator.pushNamed(
             context,
             '/chat',
             arguments: {
@@ -311,7 +311,7 @@ class _ContactTileState extends State<ContactTile> {
       });
       if (!mounted) return;
 
-      Navigator.pushNamed(
+      await Navigator.pushNamed(
         context,
         '/chat',
         arguments: {'net': network, 'room': roomId, 'roomName': widget.name},
