@@ -55,6 +55,7 @@ class ChatData extends ChangeNotifier {
   int? _activeRoomId;
   int _activeRoomGeneration = 0;
   int _sessionGeneration = 0;
+  int _lastLocalMessageId = 0;
 
   ChatData({ChatStore? database, Network? network})
     : _database = database ?? ChatDatabase.instance,
@@ -88,6 +89,7 @@ class ChatData extends ChangeNotifier {
       notifyListeners();
 
       if (connected) {
+        _syncSocketJoinedRooms();
         unawaited(flushPendingMessages());
         unawaited(syncRoomsIfPossible());
       }
@@ -127,6 +129,7 @@ class ChatData extends ChangeNotifier {
     _setMessages([]);
     _activeRoomId = null;
     _oldestServerMessageId = null;
+    _refreshRoomsInFlight = null;
     _hasMoreMessages = true;
     _isLoadingOlder = false;
     _isFlushingMessages = false;
@@ -173,6 +176,9 @@ class ChatData extends ChangeNotifier {
     final roomData = await _database.getRooms();
 
     _setRooms(roomData.map((room) => Map<String, dynamic>.from(room)).toList());
+    if (_network.isAuthenticated) {
+      _syncSocketJoinedRooms();
+    }
 
     if (!_disposed) {
       notifyListeners();
@@ -340,8 +346,9 @@ class ChatData extends ChangeNotifier {
       return;
     }
 
-    // 2. Save or update all rooms in a single SQLite transaction.
-    await _database.upsertRooms(remoteRooms);
+    // 2. Save or update all rooms in a single SQLite transaction, pruning
+    // rooms the user was removed from or deleted on the server.
+    await _database.upsertRooms(remoteRooms, pruneMissing: true);
 
     // 3. Read the updated local database.
     final localRooms = await _database.getRooms();
@@ -355,7 +362,10 @@ class ChatData extends ChangeNotifier {
 
     if (!_disposed && !_roomsEqual(_rooms, updatedRooms)) {
       _setRooms(updatedRooms);
+      _syncSocketJoinedRooms();
       notifyListeners();
+    } else if (!_disposed) {
+      _syncSocketJoinedRooms();
     }
   }
 
@@ -465,7 +475,7 @@ class ChatData extends ChangeNotifier {
     unawaited(syncContacts());
   }
 
-  Future<void> syncContacts() async {
+  Future<void> syncContacts({bool rethrowOnError = false}) async {
     await _ready;
     if (_disposed ||
         !_network.isAuthenticated ||
@@ -482,7 +492,7 @@ class ChatData extends ChangeNotifier {
     try {
       do {
         _contactSyncRequested = false;
-        await _syncContactsOnce();
+        await _syncContactsOnce(rethrowRefreshError: rethrowOnError);
       } while (_contactSyncRequested &&
           !_disposed &&
           sessionGeneration == _sessionGeneration &&
@@ -495,7 +505,7 @@ class ChatData extends ChangeNotifier {
     }
   }
 
-  Future<void> _syncContactsOnce() async {
+  Future<void> _syncContactsOnce({bool rethrowRefreshError = false}) async {
     try {
       final sessionGeneration = _sessionGeneration;
       final userId = _network.getUser();
@@ -535,6 +545,7 @@ class ChatData extends ChangeNotifier {
       }
     } catch (error) {
       debugPrint('Contact synchronization failed: $error');
+      if (rethrowRefreshError) rethrow;
     }
   }
 
@@ -544,7 +555,7 @@ class ChatData extends ChangeNotifier {
     final sessionGeneration = _sessionGeneration;
     final userId = _network.getUser();
 
-    // 1. Fetch contacts from Flask.
+    // 1. Fetch contacts from server.
     final remoteContacts = await _network.getUserContacts();
     if (_disposed ||
         sessionGeneration != _sessionGeneration ||
@@ -552,8 +563,8 @@ class ChatData extends ChangeNotifier {
       return;
     }
 
-    // 2. Save or update local records in one transaction.
-    await _database.upsertContacts(remoteContacts);
+    // 2. Save or update synced contacts and prune deletions in one transaction.
+    await _database.upsertContacts(remoteContacts, pruneMissing: true);
     if (_disposed || sessionGeneration != _sessionGeneration) return;
 
     // 3. Read SQLite.
@@ -626,6 +637,7 @@ class ChatData extends ChangeNotifier {
     _setMessages([]);
     _activeRoomId = null;
     _oldestServerMessageId = null;
+    _refreshRoomsInFlight = null;
     _hasMoreMessages = true;
     _isLoadingOlder = false;
     _sessionExpired = false;
@@ -796,12 +808,20 @@ class ChatData extends ChangeNotifier {
     }
   }
 
+  void _syncSocketJoinedRooms() {
+    if (_disposed || !_network.isAuthenticated) return;
+    _network.syncSocketRooms(
+      _rooms.map((room) => _parseId(room['id'])).whereType<int>(),
+    );
+  }
+
   Future<void> _refreshLocalRooms(int sessionGeneration) async {
     final localRooms = await _database.getRooms();
     if (_disposed || sessionGeneration != _sessionGeneration) return;
     _setRooms(
       localRooms.map((room) => Map<String, dynamic>.from(room)).toList(),
     );
+    _syncSocketJoinedRooms();
   }
 
   List<Map<String, dynamic>> _prepareServerMessageBatch(
@@ -854,7 +874,7 @@ class ChatData extends ChangeNotifier {
     if (_disposed ||
         sessionGeneration != _sessionGeneration ||
         userId != _network.getUser()) {
-      return _database.getMessages(roomId);
+      return const [];
     }
 
     final batch = _prepareServerMessageBatch(page.messages, roomId);
@@ -910,6 +930,7 @@ class ChatData extends ChangeNotifier {
       return;
     }
 
+    final sessionGeneration = _sessionGeneration;
     final roomGeneration = _activeRoomGeneration;
     _isLoadingOlder = true;
 
@@ -923,8 +944,12 @@ class ChatData extends ChangeNotifier {
         beforeId: _oldestServerMessageId,
       );
 
-      final currentActive = _activeRoomId ?? _network.activeRoomId;
-      if (currentActive != roomId) return;
+      if (_disposed ||
+          sessionGeneration != _sessionGeneration ||
+          roomGeneration != _activeRoomGeneration ||
+          (_activeRoomId ?? _network.activeRoomId) != roomId) {
+        return;
+      }
 
       _setMessages(localMessages.map(_toUiMessage).toList());
     } catch (error) {
@@ -985,7 +1010,8 @@ class ChatData extends ChangeNotifier {
     final clientMessageId =
         '${userId}_${timestamp}_${Random.secure().nextInt(1 << 32)}';
 
-    final localId = -timestamp;
+    final localId = min(-timestamp, _lastLocalMessageId - 1);
+    _lastLocalMessageId = localId;
     final senderName = _network.getUserName().trim().isNotEmpty
         ? _network.getUserName().trim()
         : (_user['name']?.toString().trim().isNotEmpty == true

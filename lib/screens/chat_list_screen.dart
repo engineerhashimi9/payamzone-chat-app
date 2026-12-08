@@ -135,15 +135,23 @@ class _ChatListScreenState extends State<ChatListScreen> {
               },
             ),
             Expanded(
-              child: rooms.isEmpty
-                  ? _buildEmptyState(
-                      palette,
-                      allRooms.isEmpty,
-                      query.isNotEmpty,
-                    )
-                  : RefreshIndicator(
-                      onRefresh: _refreshRooms,
-                      child: ListView.separated(
+              child: RefreshIndicator(
+                onRefresh: _refreshRooms,
+                child: rooms.isEmpty
+                    ? CustomScrollView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        slivers: [
+                          SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: _buildEmptyState(
+                              palette,
+                              allRooms.isEmpty,
+                              query.isNotEmpty,
+                            ),
+                          ),
+                        ],
+                      )
+                    : ListView.separated(
                         physics: const AlwaysScrollableScrollPhysics(),
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
                         itemCount: rooms.length,
@@ -153,7 +161,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
                           child: _RoomTile(room: rooms[index]),
                         ),
                       ),
-                    ),
+              ),
             ),
           ],
         ),
@@ -235,35 +243,53 @@ class _ChatListScreenState extends State<ChatListScreen> {
   }
 }
 
-class _RoomTile extends StatelessWidget {
+class _RoomTile extends StatefulWidget {
   final Map<String, dynamic> room;
 
   const _RoomTile({required this.room});
 
   @override
+  State<_RoomTile> createState() => _RoomTileState();
+}
+
+class _RoomTileState extends State<_RoomTile> {
+  bool _isOpening = false;
+
+  Future<void> _openRoom() async {
+    final roomId = widget.room['id'];
+    if (_isOpening || roomId is! int) return;
+
+    final name = (widget.room['name'] ?? 'Unnamed chat').toString();
+    setState(() => _isOpening = true);
+    try {
+      await Navigator.pushNamed(
+        context,
+        '/chat',
+        arguments: {
+          'net': context.read<ChatData>().network,
+          'room': roomId,
+          'roomName': name,
+        },
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isOpening = false);
+      }
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final palette = context.palette;
-    final roomId = room['id'];
-    final name = (room['name'] ?? 'Unnamed chat').toString();
-    final lastMessage = (room['last_message'] ?? '').toString().trim();
+    final name = (widget.room['name'] ?? 'Unnamed chat').toString();
+    final lastMessage = (widget.room['last_message'] ?? '').toString().trim();
 
     return Material(
       color: palette.surfaceCard,
       borderRadius: BorderRadius.circular(18),
       child: InkWell(
         borderRadius: BorderRadius.circular(18),
-        onTap: () {
-          if (roomId is! int) return;
-          Navigator.pushNamed(
-            context,
-            '/chat',
-            arguments: {
-              'net': context.read<ChatData>().network,
-              'room': roomId,
-              'roomName': name,
-            },
-          );
-        },
+        onTap: _isOpening ? null : _openRoom,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(

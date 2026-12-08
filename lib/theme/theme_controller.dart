@@ -13,6 +13,8 @@ class ThemeController extends ChangeNotifier {
 
   ThemeMode _themeMode = ThemeMode.system;
   AppColorThemeId _colorThemeId = AppColorThemeId.azure;
+  ThemeData? _cachedLightTheme;
+  ThemeData? _cachedDarkTheme;
   bool _disposed = false;
   int _themeModeRevision = 0;
   int _colorThemeRevision = 0;
@@ -26,11 +28,20 @@ class ThemeController extends ChangeNotifier {
   AppColorThemeId get colorThemeId => _colorThemeId;
   AppColorPreset get activePreset => AppColorPreset.byId(_colorThemeId);
 
-  ThemeData get lightTheme =>
-      AppTheme.build(colorThemeId: _colorThemeId, brightness: Brightness.light);
+  ThemeData get lightTheme => _cachedLightTheme ??= AppTheme.build(
+    colorThemeId: _colorThemeId,
+    brightness: Brightness.light,
+  );
 
-  ThemeData get darkTheme =>
-      AppTheme.build(colorThemeId: _colorThemeId, brightness: Brightness.dark);
+  ThemeData get darkTheme => _cachedDarkTheme ??= AppTheme.build(
+    colorThemeId: _colorThemeId,
+    brightness: Brightness.dark,
+  );
+
+  void _invalidateThemeCache() {
+    _cachedLightTheme = null;
+    _cachedDarkTheme = null;
+  }
 
   Future<void> load() async {
     final modeRevision = _themeModeRevision;
@@ -49,7 +60,12 @@ class ThemeController extends ChangeNotifier {
           (colorRevision == _colorThemeRevision &&
               loadedColor != _colorThemeId);
       if (modeRevision == _themeModeRevision) _themeMode = loadedMode;
-      if (colorRevision == _colorThemeRevision) _colorThemeId = loadedColor;
+      if (colorRevision == _colorThemeRevision) {
+        if (_colorThemeId != loadedColor) {
+          _invalidateThemeCache();
+        }
+        _colorThemeId = loadedColor;
+      }
 
       if (changed) {
         notifyListeners();
@@ -76,6 +92,7 @@ class ThemeController extends ChangeNotifier {
     if (_colorThemeId == id) return;
     _colorThemeRevision++;
     _colorThemeId = id;
+    _invalidateThemeCache();
     notifyListeners();
 
     try {

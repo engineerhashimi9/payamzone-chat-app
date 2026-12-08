@@ -164,63 +164,99 @@ class AuthService {
     return operation;
   }
 
-  // Restore the session and migrate old SQLite tokens.
+  // Restore the session and migrate old SQLite tokens inside the serialized
+  // credential queue so concurrent writes cannot interleave.
   Future<AuthSession?> restoreSession(Map<String, dynamic> savedUser) async {
-    var accessToken = await _storage.read(key: _accessTokenKey);
-
-    var refreshToken = await _storage.read(key: _refreshTokenKey);
-
-    // Migrate an old access token from SQLite if necessary.
-    if (accessToken == null || accessToken.isEmpty) {
-      final legacyToken = savedUser['access_token']?.toString();
-
-      if (legacyToken != null && legacyToken.isNotEmpty) {
-        await _storage.write(key: _accessTokenKey, value: legacyToken);
-
-        accessToken = legacyToken;
-      }
-    }
-
-    // Migrate the old refresh token.
-    if (refreshToken == null || refreshToken.isEmpty) {
-      final legacyRefresh = savedUser['refresh_token']?.toString();
-
-      if (legacyRefresh != null && legacyRefresh.isNotEmpty) {
-        await _storage.write(key: _refreshTokenKey, value: legacyRefresh);
-
-        refreshToken = legacyRefresh;
-      }
-    }
-
-    if (accessToken == null || accessToken.isEmpty) {
-      return null;
-    }
-
     final rawId = savedUser['id'];
-
     final userId = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
-
     if (userId == null) return null;
 
-    final storedUserId = await _storage.read(key: _userIdKey);
-    if (storedUserId != null && storedUserId != userId.toString()) {
-      // Secure storage may have been updated by a different account just
-      // before the app was interrupted. Never attach that token to this
-      // database profile.
+    var needsTokenRefresh = false;
+    final restoredSession = _credentialWriteQueue.then((_) async {
+      var accessToken = await _storage.read(key: _accessTokenKey);
+      var refreshToken = await _storage.read(key: _refreshTokenKey);
+
+      final storedUserId = await _storage.read(key: _userIdKey);
+      if (storedUserId != null && storedUserId != userId.toString()) {
+        // Secure storage may have been updated by a different account just
+        // before the app was interrupted. Never attach that token to this
+        // database profile.
+        await _deleteAllTokens();
+        return null;
+      }
+
+      // Migrate an old access token from SQLite if necessary.
+      if (accessToken == null || accessToken.isEmpty) {
+        final legacyToken = savedUser['access_token']?.toString();
+        if (legacyToken != null && legacyToken.isNotEmpty) {
+          await _storage.write(key: _accessTokenKey, value: legacyToken);
+          accessToken = legacyToken;
+        }
+      }
+
+      // Migrate the old refresh token.
+      if (refreshToken == null || refreshToken.isEmpty) {
+        final legacyRefresh = savedUser['refresh_token']?.toString();
+        if (legacyRefresh != null && legacyRefresh.isNotEmpty) {
+          await _storage.write(key: _refreshTokenKey, value: legacyRefresh);
+          refreshToken = legacyRefresh;
+        }
+      }
+
+      final hasAccess = accessToken != null && accessToken.isNotEmpty;
+      final hasRefresh = refreshToken != null && refreshToken.isNotEmpty;
+      if (!hasAccess && !hasRefresh) {
+        return null;
+      }
+
+      if (storedUserId != userId.toString()) {
+        await _storage.write(key: _userIdKey, value: userId.toString());
+      }
+
+      needsTokenRefresh = !hasAccess && hasRefresh;
+      return AuthSession(
+        userId: userId,
+        name: savedUser['name']?.toString() ?? '',
+        email: savedUser['email']?.toString() ?? '',
+        accessToken: accessToken ?? '',
+        refreshToken: refreshToken,
+      );
+    });
+
+    _credentialWriteQueue = restoredSession
+        .then<void>((_) {})
+        .catchError((Object _) {});
+    final session = await restoredSession;
+    if (session == null || !needsTokenRefresh) {
+      return session;
+    }
+
+    final refreshResult = await refreshAccessTokenWithStatus();
+    if (refreshResult.status == TokenRefreshStatus.unauthorized) {
       await clearTokens();
       return null;
     }
-    if (storedUserId != userId.toString()) {
-      await _storage.write(key: _userIdKey, value: userId.toString());
+    if (refreshResult.isSuccess) {
+      final latestRefresh = await _storage.read(key: _refreshTokenKey);
+      return AuthSession(
+        userId: session.userId,
+        name: session.name,
+        email: session.email,
+        accessToken: refreshResult.accessToken!,
+        refreshToken: latestRefresh ?? session.refreshToken,
+      );
     }
 
-    return AuthSession(
-      userId: userId,
-      name: savedUser['name']?.toString() ?? '',
-      email: savedUser['email']?.toString() ?? '',
-      accessToken: accessToken,
-      refreshToken: refreshToken,
-    );
+    // Transient failure while restoring (for example offline at startup):
+    // preserve the session with its refresh token so local chats stay intact
+    // and requests can refresh once connectivity returns.
+    return session;
+  }
+
+  Future<void> _deleteAllTokens() async {
+    await _storage.delete(key: _accessTokenKey);
+    await _storage.delete(key: _refreshTokenKey);
+    await _storage.delete(key: _userIdKey);
   }
 
   Future<String?> refreshAccessToken({String? failedToken}) async {
@@ -329,11 +365,7 @@ class AuthService {
   }
 
   Future<void> clearTokens() async {
-    final operation = _credentialWriteQueue.then((_) async {
-      await _storage.delete(key: _accessTokenKey);
-      await _storage.delete(key: _refreshTokenKey);
-      await _storage.delete(key: _userIdKey);
-    });
+    final operation = _credentialWriteQueue.then((_) => _deleteAllTokens());
     _credentialWriteQueue = operation.catchError((Object _) {});
     await operation;
   }

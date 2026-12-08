@@ -177,7 +177,10 @@ class _InMemoryChatStore implements ChatStore {
   Future<int> upsertContact(Map<String, dynamic> contact) async => 1;
 
   @override
-  Future<void> upsertContacts(List<Map<String, dynamic>> contacts) async {
+  Future<void> upsertContacts(
+    List<Map<String, dynamic>> contacts, {
+    bool pruneMissing = false,
+  }) async {
     for (final contact in contacts) {
       await upsertContact(contact);
     }
@@ -208,7 +211,13 @@ class _InMemoryChatStore implements ChatStore {
   }
 
   @override
-  Future<void> upsertRooms(List<Map<String, dynamic>> rooms) async {
+  Future<void> upsertRooms(
+    List<Map<String, dynamic>> rooms, {
+    bool pruneMissing = false,
+  }) async {
+    if (pruneMissing) {
+      _rooms.clear();
+    }
     for (final room in rooms) {
       await upsertRoom(room);
     }
@@ -636,6 +645,61 @@ void main() {
       expect(find.text('Pending'), findsOneWidget);
     },
   );
+
+  testWidgets('resolves Chat # placeholder room title from ChatData.rooms', (
+    WidgetTester tester,
+  ) async {
+    const roomId = 99;
+    await store.upsertRoom({
+      'id': roomId,
+      'name': 'Engineering Hub',
+      'created_at': '2026-12-01T05:00:00.000Z',
+    });
+
+    final fakeNetwork = _FakeAuthNetwork();
+    final fakeChatData = ChatData(database: store, network: fakeNetwork);
+    addTearDown(fakeChatData.dispose);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<ChatData>.value(value: fakeChatData),
+          ChangeNotifierProvider<ThemeController>.value(value: themeController),
+        ],
+        child: Consumer<ThemeController>(
+          builder: (context, theme, _) => MaterialApp(
+            theme: theme.lightTheme,
+            darkTheme: theme.darkTheme,
+            home: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      settings: RouteSettings(
+                        arguments: {
+                          'net': fakeNetwork,
+                          'room': roomId,
+                          'roomName': 'Chat #$roomId',
+                        },
+                      ),
+                      builder: (_) => const ChatScreen(),
+                    ),
+                  );
+                },
+                child: const Text('Open Placeholder'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open Placeholder'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Engineering Hub'), findsOneWidget);
+  });
 }
 
 Future<void> _finishSplashNavigation(WidgetTester tester) async {

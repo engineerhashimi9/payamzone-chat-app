@@ -7,6 +7,8 @@ class SocketService {
   io.Socket? _socket;
 
   int? _activeRoomId;
+  final Set<int> _subscribedRoomIds = {};
+  final Set<Completer<Map<String, dynamic>>> _pendingAckCompleters = {};
   String? _connectedToken;
   bool _isConnected = false;
   bool _disposed = false;
@@ -22,7 +24,6 @@ class SocketService {
   final _authRejectedController = StreamController<String>.broadcast();
 
   static const List<String> _roomLifecycleEvents = [
-    'room_joined',
     'room_added',
     'new_room',
     'room_created',
@@ -30,6 +31,35 @@ class SocketService {
     'room_updated',
     'rooms_updated',
   ];
+
+  static bool isAuthRejectionError(dynamic error) {
+    if (error is Map) {
+      final code = error['code'] ?? error['status'] ?? error['statusCode'];
+      if (code == 401 || code == 403 || code == '401' || code == '403') {
+        return true;
+      }
+      final message = (error['message'] ?? error['error'] ?? '')
+          .toString()
+          .toLowerCase();
+      if (_matchesAuthRejectionText(message)) {
+        return true;
+      }
+    }
+    return _matchesAuthRejectionText(error?.toString().toLowerCase() ?? '');
+  }
+
+  static bool _matchesAuthRejectionText(String text) {
+    if (text.isEmpty) return false;
+    return text.contains('unauthorized') ||
+        text.contains('invalid token') ||
+        text.contains('invalid_token') ||
+        text.contains('jwt expired') ||
+        text.contains('token expired') ||
+        text.contains('authentication failed') ||
+        text.contains('missing token') ||
+        text.contains('connection rejected by server') ||
+        RegExp(r'\b401\b').hasMatch(text);
+  }
 
   bool get isConnected => _isConnected;
 
@@ -82,29 +112,30 @@ class SocketService {
 
       _updateStatus(true);
 
-      // Restore the active room after reconnecting.
+      // Re-subscribe to all known rooms and the active room after reconnecting.
+      final roomsToJoin = <int>{..._subscribedRoomIds};
       if (_activeRoomId != null) {
-        _emitJoinRoom(_activeRoomId!);
+        roomsToJoin.add(_activeRoomId!);
+      }
+      for (final roomId in roomsToJoin) {
+        _emitJoinRoom(roomId);
       }
     });
 
     socket.onDisconnect((_) {
       if (!identical(_socket, socket)) return;
       debugPrint('Socket disconnected');
+      _failPendingAcks('not_connected');
       _updateStatus(false);
     });
 
     socket.on('connect_error', (error) {
       if (!identical(_socket, socket)) return;
       debugPrint('Socket connection error: $error');
+      _failPendingAcks('connection_error');
       _updateStatus(false);
 
-      final text = error?.toString().toLowerCase() ?? '';
-      if (text.contains('rejected') ||
-          text.contains('401') ||
-          text.contains('unauthorized') ||
-          text.contains('expired') ||
-          text.contains('token')) {
+      if (isAuthRejectionError(error)) {
         // Stop endless reconnection spam with a rejected token; let Network
         // attempt a token refresh or expire the session cleanly.
         disconnect(preserveActiveRoom: true);
@@ -151,12 +182,43 @@ class SocketService {
 
   void joinRoom(int roomId) {
     _activeRoomId = roomId;
+    _subscribedRoomIds.add(roomId);
     _emitJoinRoom(roomId);
+  }
+
+  void syncJoinedRooms(Iterable<int> roomIds) {
+    final nextSet = roomIds.where((id) => id > 0).toSet();
+    final newlyAdded = nextSet.difference(_subscribedRoomIds);
+    _subscribedRoomIds
+      ..clear()
+      ..addAll(nextSet);
+    if (_activeRoomId != null) {
+      _subscribedRoomIds.add(_activeRoomId!);
+    }
+
+    if (_socket?.connected == true) {
+      for (final roomId in newlyAdded) {
+        _emitJoinRoom(roomId);
+      }
+    }
   }
 
   void leaveRoom([int? roomId]) {
     if (roomId == null || _activeRoomId == roomId) {
       _activeRoomId = null;
+    }
+  }
+
+  void _failPendingAcks(String reason) {
+    if (_pendingAckCompleters.isEmpty) return;
+    final pending = List<Completer<Map<String, dynamic>>>.from(
+      _pendingAckCompleters,
+    );
+    _pendingAckCompleters.clear();
+    for (final completer in pending) {
+      if (!completer.isCompleted) {
+        completer.complete({'status': 'error', 'reason': reason});
+      }
     }
   }
 
@@ -192,9 +254,12 @@ class SocketService {
       'client_message_id': clientMessageId,
     };
 
+    Completer<Map<String, dynamic>>? activeCompleter;
     try {
       final response = await Future<Map<String, dynamic>>(() {
         final completer = Completer<Map<String, dynamic>>();
+        activeCompleter = completer;
+        _pendingAckCompleters.add(completer);
 
         socket!.emitWithAck(
           'send_message',
@@ -223,6 +288,10 @@ class SocketService {
       debugPrint('Sending message failed: $error');
 
       return {'status': 'error', 'reason': 'connection_error'};
+    } finally {
+      if (activeCompleter != null) {
+        _pendingAckCompleters.remove(activeCompleter);
+      }
     }
   }
 
@@ -233,8 +302,10 @@ class SocketService {
     _connectedToken = null;
     if (!preserveActiveRoom) {
       _activeRoomId = null;
+      _subscribedRoomIds.clear();
     }
 
+    _failPendingAcks('not_connected');
     socket?.disconnect();
     socket?.dispose();
 

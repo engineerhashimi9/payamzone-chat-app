@@ -330,6 +330,75 @@ void main() {
       final contacts = await store.getContacts();
       expect(contacts.length, 2);
       expect(contacts.any((c) => c['id'] == 11), isTrue);
+
+      // Stub rooms without timestamps should allow server previews to populate.
+      await store.upsertRoom({'id': 30, 'name': 'Stub Room'});
+      await store.upsertRooms([
+        {
+          'id': 30,
+          'name': 'Stub Room',
+          'last_message': 'Yesterday ping',
+          'updated_at': '2026-12-01T01:00:00Z',
+        },
+      ], pruneMissing: true);
+      final prunedRooms = await store.getRooms();
+      expect(prunedRooms.length, 1);
+      expect(prunedRooms.first['id'], 30);
+      expect(prunedRooms.first['last_message'], 'Yesterday ping');
+
+      // Cascade delete removes room messages automatically.
+      await store.upsertMessage({
+        'id': 501,
+        'room_id': 30,
+        'author_id': 2,
+        'author': 'Alice',
+        'content': 'Cascade test',
+        'created_at': '2026-12-01T01:00:00Z',
+      });
+      await store.upsertRooms([], pruneMissing: true);
+      expect(await store.getMessages(30), isEmpty);
+
+      // Pending local contacts survive pruneMissing syncs.
+      await store.insertContact({
+        'id': -99,
+        'name': 'Offline Pending',
+        'email': 'pending@example.com',
+        'sync_status': 'pending',
+      });
+      await store.upsertContacts([
+        {'id': 12, 'name': 'Omar', 'email': 'omar@example.com'},
+      ], pruneMissing: true);
+      final syncedAndPending = await store.getContacts();
+      expect(syncedAndPending.map((c) => c['id']).toSet(), {-99, 12});
+
+      await store.close();
+    },
+  );
+
+  test(
+    'ThemeController caches ThemeData instances and day labels handle DST',
+    () async {
+      final store = ChatDatabase.forTest();
+      final controller = ThemeController(store: store);
+
+      final light1 = controller.lightTheme;
+      final light2 = controller.lightTheme;
+      expect(identical(light1, light2), isTrue);
+
+      await controller.setThemeMode(ThemeMode.dark);
+      expect(identical(controller.lightTheme, light1), isTrue);
+
+      await controller.setColorTheme(AppColorThemeId.rose);
+      expect(identical(controller.lightTheme, light1), isFalse);
+
+      expect(
+        formatMessageDayLabel(
+          DateTime(2026, 3, 8, 22, 0),
+          now: DateTime(2026, 3, 9, 8, 0),
+        ),
+        'Yesterday',
+      );
+      await store.close();
     },
   );
 }

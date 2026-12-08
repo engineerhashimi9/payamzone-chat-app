@@ -149,8 +149,14 @@ String formatMessageTime(dynamic raw) {
 
 String formatMessageDayLabel(DateTime localDate, {DateTime? now}) {
   final reference = (now ?? DateTime.now()).toLocal();
-  final targetDay = DateTime(localDate.year, localDate.month, localDate.day);
-  final today = DateTime(reference.year, reference.month, reference.day);
+  // Compare date-only components in UTC so 23-hour spring-forward DST days
+  // never truncate yesterday's delta to 0 days.
+  final targetDay = DateTime.utc(
+    localDate.year,
+    localDate.month,
+    localDate.day,
+  );
+  final today = DateTime.utc(reference.year, reference.month, reference.day);
   final difference = today.difference(targetDay).inDays;
 
   if (difference == 0) return 'Today';

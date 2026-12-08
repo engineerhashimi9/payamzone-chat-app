@@ -12,6 +12,7 @@ import 'package:bitcoin_project/network.dart';
 import 'package:bitcoin_project/services/api_service.dart';
 import 'package:bitcoin_project/services/auth_service.dart';
 import 'package:bitcoin_project/services/background_service.dart';
+import 'package:bitcoin_project/services/socket_service.dart';
 
 class _InMemorySecureStorage extends FlutterSecureStorage {
   final Map<String, String> values = {};
@@ -182,6 +183,31 @@ void main() {
         expect(refreshHits, 1);
       },
     );
+
+    test(
+      'restoreSession preserves offline session when only refresh_token is stored',
+      () async {
+        final client = MockClient((request) async {
+          throw Exception('Network unreachable');
+        });
+        final api = ApiService(baseUrl: 'https://example.com', client: client);
+        final storage = _InMemorySecureStorage()
+          ..values['user_id'] = '7'
+          ..values['refresh_token'] = 'refresh-only';
+        final auth = AuthService(apiService: api, storage: storage);
+
+        final session = await auth.restoreSession({
+          'id': 7,
+          'name': 'Hashimi',
+          'email': 'h@example.com',
+        });
+
+        expect(session, isNotNull);
+        expect(session!.userId, 7);
+        expect(session.refreshToken, 'refresh-only');
+        expect(storage.values['refresh_token'], 'refresh-only');
+      },
+    );
   });
 
   group('ChatData offline queue and contacts', () {
@@ -227,6 +253,56 @@ void main() {
       expect(chatData.contacts.length, 1);
       expect(chatData.contacts.first['name'], 'Sara');
       expect(chatData.contacts.first['sync_status'], 'pending');
+    });
+
+    test('rapid sequential queued messages do not collide on local IDs', () async {
+      final store = ChatDatabase.forTest();
+      final net = _OfflineNetwork();
+      final chatData = ChatData(database: store, network: net);
+      addTearDown(chatData.dispose);
+
+      await store.upsertRoom({'id': 25, 'name': 'Rapid Room'});
+      chatData.enterRoom(25);
+
+      await chatData.queueMessage(25, 'First');
+      await chatData.queueMessage(25, 'Second');
+      await chatData.queueMessage(25, 'Third');
+
+      expect(chatData.messages.length, 3);
+      expect(chatData.messages.map((m) => m['content']).toList(), [
+        'First',
+        'Second',
+        'Third',
+      ]);
+      final ids = chatData.messages.map((m) => m['id'] as int).toSet();
+      expect(ids.length, 3);
+    });
+  });
+
+  group('SocketService auth error classification', () {
+    test('matches auth rejections and ignores unrelated TLS errors', () {
+      expect(
+        SocketService.isAuthRejectionError({
+          'message': 'Connection rejected by server',
+        }),
+        isTrue,
+      );
+      expect(
+        SocketService.isAuthRejectionError({'code': 401, 'message': 'Denied'}),
+        isTrue,
+      );
+      expect(
+        SocketService.isAuthRejectionError('jwt expired for socket'),
+        isTrue,
+      );
+      expect(
+        SocketService.isAuthRejectionError('TLS certificate has expired'),
+        isFalse,
+      );
+      expect(
+        SocketService.isAuthRejectionError('Socket connection timed out'),
+        isFalse,
+      );
     });
   });
 

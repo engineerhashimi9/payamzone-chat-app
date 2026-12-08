@@ -11,6 +11,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:socket_io_client/socket_io_client.dart' as io;
 
+import 'socket_service.dart';
+
 // Keep this URL identical to Network's API_BASE_URL.
 const String _apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
@@ -18,6 +20,7 @@ const String _apiBaseUrl = String.fromEnvironment(
 );
 
 const String _messageChannelId = 'payamzone_messages';
+const int _foregroundServiceNotificationId = 441;
 const int _maxTrackedNotificationIds = 200;
 
 const AndroidNotificationChannel _messageChannel = AndroidNotificationChannel(
@@ -42,6 +45,35 @@ bool _desiredRunning = false;
 int _controlGeneration = 0;
 Future<void> _controlQueue = Future.value();
 StreamSubscription<Map<String, dynamic>?>? _visibilityRequestSubscription;
+void Function(int roomId)? _notificationTapHandler;
+int? _pendingNotificationRoomId;
+
+void setNotificationTapHandler(void Function(int roomId)? handler) {
+  _notificationTapHandler = handler;
+  if (handler != null && _pendingNotificationRoomId != null) {
+    final pendingRoomId = _pendingNotificationRoomId!;
+    _pendingNotificationRoomId = null;
+    handler(pendingRoomId);
+  }
+}
+
+int? takePendingNotificationRoomId() {
+  final roomId = _pendingNotificationRoomId;
+  _pendingNotificationRoomId = null;
+  return roomId;
+}
+
+void _handleNotificationPayload(String? payload) {
+  final roomId = _parseId(payload);
+  if (roomId == null || roomId <= 0) return;
+
+  final handler = _notificationTapHandler;
+  if (handler != null) {
+    handler(roomId);
+  } else {
+    _pendingNotificationRoomId = roomId;
+  }
+}
 
 enum _BackgroundRefreshStatus { updated, unauthorized, transientFailure }
 
@@ -90,14 +122,25 @@ int? _parseId(dynamic value) {
 // --------------------------------------------------
 
 Future<void> _initializeNotifications(
-  FlutterLocalNotificationsPlugin plugin,
-) async {
+  FlutterLocalNotificationsPlugin plugin, {
+  bool handleTaps = false,
+}) async {
   await plugin.initialize(
     const InitializationSettings(
       android: AndroidInitializationSettings('@mipmap/ic_launcher'),
       iOS: DarwinInitializationSettings(),
     ),
+    onDidReceiveNotificationResponse: handleTaps
+        ? (details) => _handleNotificationPayload(details.payload)
+        : null,
   );
+
+  if (handleTaps) {
+    final launchDetails = await plugin.getNotificationAppLaunchDetails();
+    if (launchDetails?.didNotificationLaunchApp == true) {
+      _handleNotificationPayload(launchDetails?.notificationResponse?.payload);
+    }
+  }
 
   final androidPlugin = plugin
       .resolvePlatformSpecificImplementation<
@@ -107,16 +150,26 @@ Future<void> _initializeNotifications(
   await androidPlugin?.createNotificationChannel(_messageChannel);
 }
 
+@pragma('vm:entry-point')
+Future<bool> _onIosBackground(ServiceInstance service) async {
+  DartPluginRegistrant.ensureInitialized();
+  return true;
+}
+
 Future<void> initializeBackgroundService() async {
   if (!_isSupportedPlatform) return;
 
   try {
     final notifications = FlutterLocalNotificationsPlugin();
-    await _initializeNotifications(notifications);
+    await _initializeNotifications(notifications, handleTaps: true);
 
     final service = FlutterBackgroundService();
     await service.configure(
-      iosConfiguration: IosConfiguration(autoStart: false),
+      iosConfiguration: IosConfiguration(
+        autoStart: false,
+        onForeground: onStart,
+        onBackground: _onIosBackground,
+      ),
       androidConfiguration: AndroidConfiguration(
         onStart: onStart,
         autoStart: false,
@@ -124,7 +177,7 @@ Future<void> initializeBackgroundService() async {
         isForegroundMode: true,
         initialNotificationTitle: 'Payamzone',
         initialNotificationContent: 'Preparing message connection...',
-        foregroundServiceNotificationId: 441,
+        foregroundServiceNotificationId: _foregroundServiceNotificationId,
         foregroundServiceTypes: [AndroidForegroundType.dataSync],
       ),
     );
@@ -156,6 +209,12 @@ Future<void> requestMessageNotificationPermission() async {
           AndroidFlutterLocalNotificationsPlugin
         >();
     await androidPlugin?.requestNotificationsPermission();
+
+    final iosPlugin = plugin
+        .resolvePlatformSpecificImplementation<
+          IOSFlutterLocalNotificationsPlugin
+        >();
+    await iosPlugin?.requestPermissions(alert: true, badge: true, sound: true);
   } catch (error) {
     debugPrint('[Payamzone Background] Permission request skipped: $error');
   }
@@ -469,9 +528,12 @@ Future<void> onStart(ServiceInstance service) async {
 
     if (content.isEmpty) return;
 
-    final notificationId = messageId != null
-        ? messageId.remainder(2147483647)
-        : DateTime.now().millisecondsSinceEpoch.remainder(2147483647);
+    final rawId =
+        (messageId?.abs() ?? DateTime.now().millisecondsSinceEpoch) %
+        2147483646;
+    final notificationId = rawId == _foregroundServiceNotificationId
+        ? _foregroundServiceNotificationId + 1
+        : (rawId == 0 ? 1 : rawId);
 
     await notifications.show(
       notificationId,
@@ -574,12 +636,7 @@ Future<void> onStart(ServiceInstance service) async {
       if (!identical(socket, newSocket) || stopped) return;
       debugPrint('[Payamzone Background] Connection error: $error');
 
-      final text = error?.toString().toLowerCase() ?? '';
-      if (text.contains('401') ||
-          text.contains('unauthorized') ||
-          text.contains('expired') ||
-          text.contains('token') ||
-          text.contains('rejected')) {
+      if (SocketService.isAuthRejectionError(error)) {
         // Stop reconnection spam with the rejected token before refreshing.
         newSocket.disconnect();
         newSocket.dispose();

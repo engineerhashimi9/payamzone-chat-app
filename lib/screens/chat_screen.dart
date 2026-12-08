@@ -26,6 +26,7 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _isSending = false;
   bool _hasText = false;
   bool _isLoading = true;
+  bool _isRefreshing = false;
   bool _loadingOlderRequest = false;
   bool _routeInitialized = false;
   bool _hasPerformedInitialScroll = false;
@@ -117,25 +118,31 @@ class _ChatScreenState extends State<ChatScreen> {
 
     try {
       await chatData.loadOlderMessages(roomId);
-      if (!mounted) return;
+      if (!mounted) {
+        _loadingOlderRequest = false;
+        return;
+      }
 
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_scrollController.hasClients) return;
-        final newMaxExtent = _scrollController.position.maxScrollExtent;
-        final newPosition = oldPixels + (newMaxExtent - oldMaxExtent);
-        _scrollController.jumpTo(
-          newPosition
-              .clamp(
-                _scrollController.position.minScrollExtent,
-                _scrollController.position.maxScrollExtent,
-              )
-              .toDouble(),
-        );
+        try {
+          if (!mounted || !_scrollController.hasClients) return;
+          final newMaxExtent = _scrollController.position.maxScrollExtent;
+          final newPosition = oldPixels + (newMaxExtent - oldMaxExtent);
+          _scrollController.jumpTo(
+            newPosition
+                .clamp(
+                  _scrollController.position.minScrollExtent,
+                  _scrollController.position.maxScrollExtent,
+                )
+                .toDouble(),
+          );
+        } finally {
+          _loadingOlderRequest = false;
+        }
       });
     } catch (error) {
-      debugPrint('Loading older messages failed: $error');
-    } finally {
       _loadingOlderRequest = false;
+      debugPrint('Loading older messages failed: $error');
     }
   }
 
@@ -145,12 +152,13 @@ class _ChatScreenState extends State<ChatScreen> {
 
     final chatData = context.read<ChatData>();
 
-    if (showLoading) {
-      setState(() {
+    setState(() {
+      if (showLoading && _sortedMessages.isEmpty) {
         _isLoading = true;
-        _loadError = null;
-      });
-    }
+      }
+      _isRefreshing = true;
+      _loadError = null;
+    });
 
     try {
       await chatData.loadCachedMessages(roomId);
@@ -179,6 +187,13 @@ class _ChatScreenState extends State<ChatScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not sync latest messages.')),
         );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _isRefreshing = false;
+        });
       }
     }
   }
@@ -293,12 +308,12 @@ class _ChatScreenState extends State<ChatScreen> {
           IconButton(
             tooltip: 'Refresh',
             icon: AnimatedRotation(
-              turns: _isLoading ? 1 : 0,
+              turns: (_isLoading || _isRefreshing) ? 1 : 0,
               duration: const Duration(milliseconds: 700),
               curve: Curves.easeInOut,
               child: const FaIcon(FontAwesomeIcons.arrowsRotate, size: 17),
             ),
-            onPressed: _loadMessages,
+            onPressed: (_isLoading || _isRefreshing) ? null : _loadMessages,
           ),
         ],
         title: _ChatRoomHeader(
@@ -314,6 +329,12 @@ class _ChatScreenState extends State<ChatScreen> {
         child: Column(
           children: [
             const _ConnectivityBanner(),
+            if (_isRefreshing)
+              LinearProgressIndicator(
+                minHeight: 2.5,
+                color: palette.accent,
+                backgroundColor: palette.accentSoft,
+              ),
             Expanded(
               child: Stack(
                 children: [
@@ -516,9 +537,18 @@ class _ChatRoomHeader extends StatelessWidget {
         final room = data.rooms.where((r) => r['id'] == roomId);
         final cachedTitle = room.isEmpty
             ? null
-            : room.first['name']?.toString();
+            : room.first['name']?.toString().trim();
+        final hasRealCachedTitle =
+            cachedTitle != null &&
+            cachedTitle.isNotEmpty &&
+            !cachedTitle.startsWith('Chat #');
+        final title = hasRealCachedTitle
+            ? cachedTitle
+            : (explicitTitle?.trim().isNotEmpty == true
+                  ? explicitTitle!.trim()
+                  : (cachedTitle?.isNotEmpty == true ? cachedTitle! : 'Chat'));
         return (
-          title: explicitTitle ?? cachedTitle ?? 'Chat',
+          title: title,
           hasInternet: data.hasInternet,
           isSocketConnected: data.isSocketConnected,
         );

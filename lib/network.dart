@@ -18,6 +18,7 @@ class MessagePage {
 class Network {
   int? _id;
   String _token = "";
+  bool _hasRefreshToken = false;
   String _name = "";
   String _email = "";
 
@@ -101,7 +102,7 @@ class Network {
       _internetStatusController.add(connected);
     }
 
-    if (connected && _token.isNotEmpty) {
+    if (connected && isAuthenticated) {
       connectToServer();
     }
   }
@@ -155,6 +156,8 @@ class Network {
     _email = session.email;
 
     _token = session.accessToken;
+    _hasRefreshToken =
+        session.refreshToken != null && session.refreshToken!.isNotEmpty;
   }
 
   Future<void> restoreSession(Map<String, dynamic> user) async {
@@ -168,7 +171,16 @@ class Network {
     _applySession(session);
 
     if (_hasInternet == true) {
-      connectToServer();
+      if (_token.isEmpty && _hasRefreshToken) {
+        final result = await _tryRefreshSession(failedToken: '');
+        if (result.status == TokenRefreshStatus.unauthorized) {
+          _expireSession();
+          return;
+        }
+      }
+      if (_token.isNotEmpty) {
+        connectToServer();
+      }
     }
   }
 
@@ -185,6 +197,7 @@ class Network {
 
   void _clearSession() {
     _token = '';
+    _hasRefreshToken = false;
     _email = '';
     _name = '';
     _id = null;
@@ -198,7 +211,8 @@ class Network {
     _publishRooms();
   }
 
-  bool get isAuthenticated => _id != null && _token.isNotEmpty;
+  bool get isAuthenticated =>
+      _id != null && (_token.isNotEmpty || _hasRefreshToken);
 
   Future<void> _handleSocketAuthRejected(String rejectedToken) async {
     if (_disposed || _token != rejectedToken) return;
@@ -247,6 +261,17 @@ class Network {
     Future<http.Response> Function(String token) send,
   ) async {
     final requestUserId = _id;
+    if (_token.isEmpty && _hasRefreshToken) {
+      final result = await _tryRefreshSession(failedToken: '');
+      if (result.isSuccess && requestUserId == _id) {
+        connectToServer();
+      } else if (result.status == TokenRefreshStatus.unauthorized &&
+          requestUserId == _id) {
+        _expireSession();
+        return http.Response('Unauthorized', 401);
+      }
+    }
+
     final initialToken = _token;
     var response = await send(initialToken);
     if (response.statusCode != 401 ||
@@ -353,7 +378,12 @@ class Network {
       body: {'email': email},
     );
 
-    return response.statusCode == 200;
+    if (response.statusCode == 200) return true;
+    if (response.statusCode == 404) return false;
+
+    throw Exception(
+      'Checking user existence failed with status ${response.statusCode}.',
+    );
   }
 
   Stream<List<Map<String, dynamic>>> get getRoomStream =>
@@ -494,9 +524,26 @@ class Network {
   }
 
   void connectToServer() {
-    if (_token.isEmpty || _hasInternet == false) return;
+    if (_hasInternet == false) return;
+    if (_token.isEmpty) {
+      if (_hasRefreshToken && !_disposed) {
+        unawaited(() async {
+          final result = await _tryRefreshSession(failedToken: '');
+          if (result.isSuccess && !_disposed && _token.isNotEmpty) {
+            _socketService.connect(baseUrl: _baseUrl, token: _token);
+          } else if (result.status == TokenRefreshStatus.unauthorized) {
+            _expireSession();
+          }
+        }());
+      }
+      return;
+    }
 
     _socketService.connect(baseUrl: _baseUrl, token: _token);
+  }
+
+  void syncSocketRooms(Iterable<int> roomIds) {
+    _socketService.syncJoinedRooms(roomIds);
   }
 
   /// Drops room subscriptions and transient data when a different account is
@@ -531,21 +578,11 @@ class Network {
     final effectiveClientMessageId =
         clientMessageId ?? '${_id}_${DateTime.now().microsecondsSinceEpoch}';
 
-    final response = await _socketService.sendMessage(
+    return _socketService.sendMessage(
       roomId: roomId,
       message: text,
       clientMessageId: effectiveClientMessageId,
     );
-
-    if (response['status'] == 'ok' || response['status'] == 'success') {
-      final rawMessage = response['message'];
-
-      if (rawMessage is Map) {
-        _addMessage(Map<String, dynamic>.from(rawMessage));
-      }
-    }
-
-    return response;
   }
 
   void dispose() {

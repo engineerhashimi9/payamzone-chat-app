@@ -20,6 +20,8 @@ class _OnboardingScreenState extends State<OnboardingScreen>
   late final AnimationController _entranceController;
   late final AnimationController _pulseController;
   late final AnimationController _orbitController;
+  late final Animation<double> _reversePulse;
+  late final Listenable _orbitAndPulse;
   late final Animation<double> _logoScale;
   late final Animation<double> _logoFade;
   late final Animation<Offset> _titleSlide;
@@ -70,6 +72,8 @@ class _OnboardingScreenState extends State<OnboardingScreen>
       vsync: this,
       duration: const Duration(seconds: 12),
     )..repeat();
+    _reversePulse = ReverseAnimation(_pulseController);
+    _orbitAndPulse = Listenable.merge([_orbitController, _pulseController]);
 
     _entranceController.forward();
     _sessionCheckFuture = _checkSavedSession(context.read<ChatData>());
@@ -99,10 +103,8 @@ class _OnboardingScreenState extends State<OnboardingScreen>
   Future<void> _skipToNextPage() async {
     if (!mounted || _navigated) return;
     if (_isLoggedIn == null) {
-      await _sessionCheckFuture.timeout(
-        const Duration(milliseconds: 350),
-        onTimeout: () {},
-      );
+      await _sessionCheckFuture;
+      if (!mounted) return;
     }
     _openNextPage();
   }
@@ -140,7 +142,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
             top: -size.width * 0.32,
             right: -size.width * 0.24,
             child: AnimatedBuilder(
-              animation: Listenable.merge([_orbitController, _pulseController]),
+              animation: _orbitAndPulse,
               builder: (context, child) => Transform.translate(
                 offset: Offset(
                   15 * _pulseController.value,
@@ -159,7 +161,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
             bottom: -size.width * 0.28,
             left: -size.width * 0.28,
             child: AnimatedBuilder(
-              animation: Listenable.merge([_orbitController, _pulseController]),
+              animation: _orbitAndPulse,
               builder: (context, child) => Transform.translate(
                 offset: Offset(
                   -12 * _orbitController.value,
@@ -181,122 +183,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                 child: Column(
                   children: [
                     const Spacer(flex: 4),
-                    AnimatedBuilder(
-                      animation: Listenable.merge([
-                        _pulseController,
-                        _orbitController,
-                      ]),
-                      builder: (context, child) {
-                        final pulse = 1 + (_pulseController.value * 0.035);
-                        return SizedBox(
-                          width: 248,
-                          height: 248,
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              Transform.scale(
-                                scale: 0.94 + (_pulseController.value * 0.08),
-                                child: Container(
-                                  width: 218,
-                                  height: 218,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: Colors.white.withValues(
-                                      alpha: palette.isDark ? 0.05 : 0.14,
-                                    ),
-                                    border: Border.all(
-                                      color: Colors.white.withValues(
-                                        alpha: palette.isDark ? 0.16 : 0.42,
-                                      ),
-                                      width: 1.4,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              Transform.rotate(
-                                angle:
-                                    _orbitController.value * 2 * 3.1415926535,
-                                child: SizedBox(
-                                  width: 230,
-                                  height: 230,
-                                  child: CustomPaint(
-                                    painter: _OrbitPainter(
-                                      dotColor: palette.accentStrong,
-                                      arcColor: Colors.white.withValues(
-                                        alpha: palette.isDark ? 0.35 : 0.75,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              FadeTransition(
-                                opacity: _logoFade,
-                                child: ScaleTransition(
-                                  scale: _logoScale,
-                                  child: Transform.scale(
-                                    scale: pulse,
-                                    child: Container(
-                                      width: 156,
-                                      height: 156,
-                                      padding: const EdgeInsets.all(24),
-                                      decoration: BoxDecoration(
-                                        color: palette.isDark
-                                            ? palette.surfaceElevated
-                                            : Colors.white,
-                                        shape: BoxShape.circle,
-                                        border: palette.isDark
-                                            ? Border.all(
-                                                color: palette.border,
-                                                width: 1.5,
-                                              )
-                                            : null,
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: palette.accent.withValues(
-                                              alpha: 0.28,
-                                            ),
-                                            blurRadius: 36,
-                                            offset: const Offset(0, 16),
-                                          ),
-                                        ],
-                                      ),
-                                      child: ClipOval(
-                                        child: Image.asset(
-                                          'images/logo-lg.jpeg',
-                                          fit: BoxFit.cover,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              Positioned(
-                                top: 28,
-                                right: 24,
-                                child: _Sparkle(
-                                  pulse: _pulseController,
-                                  size: 15,
-                                  color: palette.isDark
-                                      ? palette.accent
-                                      : Colors.white,
-                                ),
-                              ),
-                              Positioned(
-                                bottom: 34,
-                                left: 18,
-                                child: _Sparkle(
-                                  pulse: ReverseAnimation(_pulseController),
-                                  size: 10,
-                                  color: palette.isDark
-                                      ? palette.accentSecondary
-                                      : Colors.white,
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
+                    _buildAnimatedHero(palette),
                     const SizedBox(height: 30),
                     FadeTransition(
                       opacity: _titleFade,
@@ -404,6 +291,116 @@ class _OnboardingScreenState extends State<OnboardingScreen>
       ),
     );
   }
+  Widget _buildAnimatedHero(AppPalette palette) {
+    final outerRing = Container(
+      width: 218,
+      height: 218,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: Colors.white.withValues(alpha: palette.isDark ? 0.05 : 0.14),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: palette.isDark ? 0.16 : 0.42),
+          width: 1.4,
+        ),
+      ),
+    );
+
+    final orbitArc = SizedBox(
+      width: 230,
+      height: 230,
+      child: CustomPaint(
+        painter: _OrbitPainter(
+          dotColor: palette.accentStrong,
+          arcColor: Colors.white.withValues(alpha: palette.isDark ? 0.35 : 0.75),
+        ),
+      ),
+    );
+
+    final logoBadge = FadeTransition(
+      opacity: _logoFade,
+      child: ScaleTransition(
+        scale: _logoScale,
+        child: Container(
+          width: 156,
+          height: 156,
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: palette.isDark ? palette.surfaceElevated : Colors.white,
+            shape: BoxShape.circle,
+            border: palette.isDark
+                ? Border.all(color: palette.border, width: 1.5)
+                : null,
+            boxShadow: [
+              BoxShadow(
+                color: palette.accent.withValues(alpha: 0.28),
+                blurRadius: 36,
+                offset: const Offset(0, 16),
+              ),
+            ],
+          ),
+          child: ClipOval(
+            child: Image.asset('images/logo-lg.jpeg', fit: BoxFit.cover),
+          ),
+        ),
+      ),
+    );
+
+    final topSparkle = Positioned(
+      top: 28,
+      right: 24,
+      child: _Sparkle(
+        pulse: _pulseController,
+        size: 15,
+        color: palette.isDark ? palette.accent : Colors.white,
+      ),
+    );
+
+    final bottomSparkle = Positioned(
+      bottom: 34,
+      left: 18,
+      child: _Sparkle(
+        pulse: _reversePulse,
+        size: 10,
+        color: palette.isDark ? palette.accentSecondary : Colors.white,
+      ),
+    );
+
+    return SizedBox(
+      width: 248,
+      height: 248,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          AnimatedBuilder(
+            animation: _pulseController,
+            builder: (context, child) => Transform.scale(
+              scale: 0.94 + (_pulseController.value * 0.08),
+              child: child,
+            ),
+            child: outerRing,
+          ),
+          AnimatedBuilder(
+            animation: _orbitController,
+            builder: (context, child) => Transform.rotate(
+              angle: _orbitController.value * 2 * 3.1415926535,
+              child: child,
+            ),
+            child: orbitArc,
+          ),
+          AnimatedBuilder(
+            animation: _pulseController,
+            builder: (context, child) => Transform.scale(
+              scale: 1 + (_pulseController.value * 0.035),
+              child: child,
+            ),
+            child: logoBadge,
+          ),
+          topSparkle,
+          bottomSparkle,
+        ],
+      ),
+    );
+  }
 }
 
 class _GlowOrb extends StatelessWidget {
@@ -468,6 +465,10 @@ class _AnimatedAuthorBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final avatarImage = ClipOval(
+      child: Image.asset('images/author-avatar.png', fit: BoxFit.cover),
+    );
+
     return AnimatedBuilder(
       animation: pulse,
       builder: (context, child) {
@@ -508,12 +509,7 @@ class _AnimatedAuthorBadge extends StatelessWidget {
                       colors: [palette.sentBubbleStart, palette.sentBubbleEnd],
                     ),
                   ),
-                  child: ClipOval(
-                    child: Image.asset(
-                      'images/author-avatar.png',
-                      fit: BoxFit.cover,
-                    ),
-                  ),
+                  child: child,
                 ),
               ),
               const SizedBox(width: 10),
@@ -532,6 +528,7 @@ class _AnimatedAuthorBadge extends StatelessWidget {
           ),
         );
       },
+      child: avatarImage,
     );
   }
 }

@@ -40,7 +40,12 @@ class _ContactScreenState extends State<ContactScreen> {
 
   Future<void> _refreshContacts() async {
     final chatData = context.read<ChatData>();
-    if (chatData.hasInternet == false) return;
+    if (chatData.hasInternet == false) {
+      setState(() {
+        _loadError = 'Offline · Connect to the internet to sync contacts.';
+      });
+      return;
+    }
 
     setState(() {
       _isRefreshing = true;
@@ -48,7 +53,7 @@ class _ContactScreenState extends State<ContactScreen> {
     });
 
     try {
-      await chatData.syncContacts();
+      await chatData.syncContacts(rethrowOnError: true);
     } catch (error) {
       debugPrint('Refreshing contacts failed: $error');
       if (!mounted) return;
@@ -168,21 +173,31 @@ class _ContactScreenState extends State<ContactScreen> {
               },
             ),
             Expanded(
-              child: contacts.isEmpty
-                  ? (_isRefreshing && allContacts.isEmpty
-                        ? const Center(child: CircularProgressIndicator())
-                        : EmptyStateView(
-                            icon: FontAwesomeIcons.addressBook,
-                            title: query.isNotEmpty
-                                ? 'No matching contacts'
-                                : 'No contacts yet',
-                            subtitle: query.isNotEmpty
-                                ? 'Try a different name or email.'
-                                : 'Add someone by email to start chatting.',
-                          ))
-                  : RefreshIndicator(
-                      onRefresh: _refreshContacts,
-                      child: ListView.separated(
+              child: RefreshIndicator(
+                onRefresh: _refreshContacts,
+                child: contacts.isEmpty
+                    ? CustomScrollView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        slivers: [
+                          SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: (_isRefreshing && allContacts.isEmpty)
+                                ? const Center(
+                                    child: CircularProgressIndicator(),
+                                  )
+                                : EmptyStateView(
+                                    icon: FontAwesomeIcons.addressBook,
+                                    title: query.isNotEmpty
+                                        ? 'No matching contacts'
+                                        : 'No contacts yet',
+                                    subtitle: query.isNotEmpty
+                                        ? 'Try a different name or email.'
+                                        : 'Add someone by email to start chatting.',
+                                  ),
+                          ),
+                        ],
+                      )
+                    : ListView.separated(
                         physics: const AlwaysScrollableScrollPhysics(),
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 90),
                         itemCount: contacts.length,
@@ -200,7 +215,7 @@ class _ContactScreenState extends State<ContactScreen> {
                           );
                         },
                       ),
-                    ),
+              ),
             ),
           ],
         ),
@@ -242,6 +257,29 @@ class _ContactTileState extends State<ContactTile> {
     final network = chatData.network;
 
     try {
+      if (chatData.hasInternet == false) {
+        final targetName = widget.name.trim().toLowerCase();
+        final cachedRoom = chatData.rooms.where(
+          (r) =>
+              r['is_group'] != 1 &&
+              r['name']?.toString().trim().toLowerCase() == targetName,
+        );
+        if (cachedRoom.isNotEmpty && cachedRoom.first['id'] is int) {
+          Navigator.pushNamed(
+            context,
+            '/chat',
+            arguments: {
+              'net': network,
+              'room': cachedRoom.first['id'],
+              'roomName': widget.name,
+            },
+          );
+          return;
+        }
+        _showError('You appear to be offline. Connect to start a new chat.');
+        return;
+      }
+
       final exists = await network.userExist(widget.email);
       if (!mounted) return;
 
@@ -258,13 +296,7 @@ class _ContactTileState extends State<ContactTile> {
         return;
       }
 
-      final isAlreadyCached = chatData.rooms.any((r) => r['id'] == roomId);
-      await chatData.cacheRoom({
-        'id': roomId,
-        'name': widget.name,
-        if (!isAlreadyCached)
-          'created_at': DateTime.now().toUtc().toIso8601String(),
-      });
+      await chatData.cacheRoom({'id': roomId, 'name': widget.name});
       if (!mounted) return;
 
       Navigator.pushNamed(
@@ -273,8 +305,9 @@ class _ContactTileState extends State<ContactTile> {
         arguments: {'net': network, 'room': roomId, 'roomName': widget.name},
       );
     } catch (error) {
+      debugPrint('Error opening chat: $error');
       if (mounted) {
-        _showError('Error opening chat: $error');
+        _showError('Unable to open chat right now. Please try again.');
       }
     } finally {
       if (mounted) {

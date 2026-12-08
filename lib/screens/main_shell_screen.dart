@@ -5,6 +5,7 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:provider/provider.dart';
 
 import '../database/chat_data.dart';
+import '../services/background_service.dart';
 import '../theme/app_theme.dart';
 import 'chat_list_screen.dart';
 import 'contact_screen.dart';
@@ -48,6 +49,27 @@ class _MainShellScreenState extends State<MainShellScreen>
     _roomSyncTimer = Timer.periodic(const Duration(seconds: 20), (_) {
       if (!mounted || !_isAppForeground) return;
       unawaited(context.read<ChatData>().syncRoomsIfPossible());
+    });
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final pendingRoomId = takePendingNotificationRoomId();
+      if (pendingRoomId == null) return;
+      final chatData = context.read<ChatData>();
+      if (!chatData.network.isAuthenticated) return;
+      final matching = chatData.rooms.where((r) => r['id'] == pendingRoomId);
+      final roomName = matching.isEmpty
+          ? null
+          : matching.first['name']?.toString();
+      Navigator.pushNamed(
+        context,
+        '/chat',
+        arguments: {
+          'net': chatData.network,
+          'room': pendingRoomId,
+          if (roomName != null && roomName.isNotEmpty) 'roomName': roomName,
+        },
+      );
     });
   }
 
