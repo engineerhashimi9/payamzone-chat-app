@@ -520,10 +520,7 @@ class ChatDatabase implements ChatStore {
       }
       if (pruneMissing) {
         if (remoteIds.isEmpty) {
-          await txn.delete(
-            'contacts',
-            where: "sync_status != 'pending'",
-          );
+          await txn.delete('contacts', where: "sync_status != 'pending'");
         } else {
           final placeholders = List.filled(remoteIds.length, '?').join(', ');
           await txn.delete(

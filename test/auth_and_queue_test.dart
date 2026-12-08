@@ -255,28 +255,31 @@ void main() {
       expect(chatData.contacts.first['sync_status'], 'pending');
     });
 
-    test('rapid sequential queued messages do not collide on local IDs', () async {
-      final store = ChatDatabase.forTest();
-      final net = _OfflineNetwork();
-      final chatData = ChatData(database: store, network: net);
-      addTearDown(chatData.dispose);
+    test(
+      'rapid sequential queued messages do not collide on local IDs',
+      () async {
+        final store = ChatDatabase.forTest();
+        final net = _OfflineNetwork();
+        final chatData = ChatData(database: store, network: net);
+        addTearDown(chatData.dispose);
 
-      await store.upsertRoom({'id': 25, 'name': 'Rapid Room'});
-      chatData.enterRoom(25);
+        await store.upsertRoom({'id': 25, 'name': 'Rapid Room'});
+        chatData.enterRoom(25);
 
-      await chatData.queueMessage(25, 'First');
-      await chatData.queueMessage(25, 'Second');
-      await chatData.queueMessage(25, 'Third');
+        await chatData.queueMessage(25, 'First');
+        await chatData.queueMessage(25, 'Second');
+        await chatData.queueMessage(25, 'Third');
 
-      expect(chatData.messages.length, 3);
-      expect(chatData.messages.map((m) => m['content']).toList(), [
-        'First',
-        'Second',
-        'Third',
-      ]);
-      final ids = chatData.messages.map((m) => m['id'] as int).toSet();
-      expect(ids.length, 3);
-    });
+        expect(chatData.messages.length, 3);
+        expect(chatData.messages.map((m) => m['content']).toList(), [
+          'First',
+          'Second',
+          'Third',
+        ]);
+        final ids = chatData.messages.map((m) => m['id'] as int).toSet();
+        expect(ids.length, 3);
+      },
+    );
   });
 
   group('SocketService auth error classification', () {

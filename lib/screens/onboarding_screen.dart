@@ -291,6 +291,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
       ),
     );
   }
+
   Widget _buildAnimatedHero(AppPalette palette) {
     final outerRing = Container(
       width: 218,
@@ -311,7 +312,9 @@ class _OnboardingScreenState extends State<OnboardingScreen>
       child: CustomPaint(
         painter: _OrbitPainter(
           dotColor: palette.accentStrong,
-          arcColor: Colors.white.withValues(alpha: palette.isDark ? 0.35 : 0.75),
+          arcColor: Colors.white.withValues(
+            alpha: palette.isDark ? 0.35 : 0.75,
+          ),
         ),
       ),
     );
