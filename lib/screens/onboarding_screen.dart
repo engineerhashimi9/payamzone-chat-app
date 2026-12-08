@@ -177,112 +177,122 @@ class _OnboardingScreenState extends State<OnboardingScreen>
             ),
           ),
           SafeArea(
-            child: Center(
-              child: Padding(
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
                 padding: const EdgeInsets.symmetric(horizontal: 28),
-                child: Column(
-                  children: [
-                    const Spacer(flex: 4),
-                    _buildAnimatedHero(palette),
-                    const SizedBox(height: 30),
-                    FadeTransition(
-                      opacity: _titleFade,
-                      child: SlideTransition(
-                        position: _titleSlide,
-                        child: AnimatedBuilder(
-                          animation: _pulseController,
-                          builder: (context, child) => Text(
-                            kAppName,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: IntrinsicHeight(
+                    child: Column(
+                      children: [
+                        const Spacer(flex: 4),
+                        _buildAnimatedHero(palette),
+                        const SizedBox(height: 30),
+                        FadeTransition(
+                          opacity: _titleFade,
+                          child: SlideTransition(
+                            position: _titleSlide,
+                            child: AnimatedBuilder(
+                              animation: _pulseController,
+                              builder: (context, child) => FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  kAppName,
+                                  style: TextStyle(
+                                    color: palette.isDark
+                                        ? Colors.white
+                                        : Color.lerp(
+                                            const Color(0xFF0F172A),
+                                            palette.accentStrong,
+                                            _pulseController.value * 0.35,
+                                          ),
+                                    fontSize:
+                                        48 + (_pulseController.value * 1.2),
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing:
+                                        3.5 + (_pulseController.value * 0.3),
+                                    height: 1,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        FadeTransition(
+                          opacity: _taglineFade,
+                          child: Text(
+                            kAppTagline,
+                            textAlign: TextAlign.center,
                             style: TextStyle(
                               color: palette.isDark
-                                  ? Colors.white
-                                  : Color.lerp(
-                                      const Color(0xFF0F172A),
-                                      palette.accentStrong,
-                                      _pulseController.value * 0.35,
-                                    ),
-                              fontSize: 48 + (_pulseController.value * 1.2),
-                              fontWeight: FontWeight.w900,
-                              letterSpacing:
-                                  3.5 + (_pulseController.value * 0.3),
-                              height: 1,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    FadeTransition(
-                      opacity: _taglineFade,
-                      child: Text(
-                        kAppTagline,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: palette.isDark
-                              ? palette.textSecondary
-                              : const Color(0xFF1E3A5F),
-                          fontSize: 16.5,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0.25,
-                        ),
-                      ),
-                    ),
-                    const Spacer(flex: 3),
-                    FadeTransition(
-                      opacity: _taglineFade,
-                      child: Column(
-                        children: [
-                          _AnimatedAuthorBadge(
-                            pulse: _pulseController,
-                            palette: palette,
-                          ),
-                          const SizedBox(height: 18),
-                          SizedBox(
-                            width: 124,
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(20),
-                              child: LinearProgressIndicator(
-                                minHeight: 4,
-                                backgroundColor: Colors.white.withValues(
-                                  alpha: palette.isDark ? 0.16 : 0.45,
-                                ),
-                                valueColor: AlwaysStoppedAnimation<Color>(
-                                  palette.isDark
-                                      ? palette.accent
-                                      : palette.accentStrong,
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          TextButton(
-                            onPressed: _skipToNextPage,
-                            style: TextButton.styleFrom(
-                              foregroundColor: palette.isDark
-                                  ? Colors.white.withValues(alpha: 0.85)
+                                  ? palette.textSecondary
                                   : const Color(0xFF1E3A5F),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 18,
-                                vertical: 8,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                            ),
-                            child: const Text(
-                              'CRAFTED FOR REAL MOMENTS  ·  SKIP →',
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 1.5,
-                              ),
+                              fontSize: 16.5,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 0.25,
                             ),
                           ),
-                        ],
-                      ),
+                        ),
+                        const Spacer(flex: 3),
+                        FadeTransition(
+                          opacity: _taglineFade,
+                          child: Column(
+                            children: [
+                              _AnimatedAuthorBadge(
+                                pulse: _pulseController,
+                                palette: palette,
+                              ),
+                              const SizedBox(height: 18),
+                              SizedBox(
+                                width: 124,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(20),
+                                  child: LinearProgressIndicator(
+                                    minHeight: 4,
+                                    backgroundColor: Colors.white.withValues(
+                                      alpha: palette.isDark ? 0.16 : 0.45,
+                                    ),
+                                    valueColor: AlwaysStoppedAnimation<Color>(
+                                      palette.isDark
+                                          ? palette.accent
+                                          : palette.accentStrong,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              TextButton(
+                                onPressed: _skipToNextPage,
+                                style: TextButton.styleFrom(
+                                  foregroundColor: palette.isDark
+                                      ? Colors.white.withValues(alpha: 0.85)
+                                      : const Color(0xFF1E3A5F),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 18,
+                                    vertical: 8,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                ),
+                                child: const Text(
+                                  'CRAFTED FOR REAL MOMENTS  ·  SKIP →',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 1.5,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                      ],
                     ),
-                    const SizedBox(height: 16),
-                  ],
+                  ),
                 ),
               ),
             ),
