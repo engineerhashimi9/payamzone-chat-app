@@ -410,6 +410,9 @@ class _ChatScreenState extends State<ChatScreen> {
         final isLoadingOlder = slice.isLoadingOlder;
 
         if (messages.isEmpty) {
+          if (_isRefreshing) {
+            return const Center(child: CircularProgressIndicator());
+          }
           return const EmptyStateView(
             icon: FontAwesomeIcons.comments,
             title: 'No messages yet',

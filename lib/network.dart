@@ -41,6 +41,7 @@ class Network {
   final _sessionExpiredController = StreamController<void>.broadcast();
   bool? _hasInternet;
   bool _disposed = false;
+  Timer? _socketAuthRetryTimer;
 
   final SocketService _socketService = SocketService();
 
@@ -171,16 +172,7 @@ class Network {
     _applySession(session);
 
     if (_hasInternet == true) {
-      if (_token.isEmpty && _hasRefreshToken) {
-        final result = await _tryRefreshSession(failedToken: '');
-        if (result.status == TokenRefreshStatus.unauthorized) {
-          _expireSession();
-          return;
-        }
-      }
-      if (_token.isNotEmpty) {
-        connectToServer();
-      }
+      connectToServer();
     }
   }
 
@@ -196,6 +188,8 @@ class Network {
   };
 
   void _clearSession() {
+    _socketAuthRetryTimer?.cancel();
+    _socketAuthRetryTimer = null;
     _token = '';
     _hasRefreshToken = false;
     _email = '';
@@ -214,6 +208,20 @@ class Network {
   bool get isAuthenticated =>
       _id != null && (_token.isNotEmpty || _hasRefreshToken);
 
+  void _scheduleSocketReconnectRetry() {
+    if (_disposed ||
+        !isAuthenticated ||
+        _socketAuthRetryTimer?.isActive == true) {
+      return;
+    }
+    _socketAuthRetryTimer = Timer(const Duration(seconds: 15), () {
+      _socketAuthRetryTimer = null;
+      if (!_disposed && isAuthenticated && !_socketService.isConnected) {
+        connectToServer();
+      }
+    });
+  }
+
   Future<void> _handleSocketAuthRejected(String rejectedToken) async {
     if (_disposed || _token != rejectedToken) return;
     final rejectedUserId = _id;
@@ -227,9 +235,14 @@ class Network {
         _token == rejectedToken &&
         isAuthenticated) {
       // SocketService stops reconnecting after an authorization rejection.
-      // Expire the session only when credentials are actually rejected, not on
-      // temporary network failures.
+      // Expire the session only when credentials are actually rejected.
       _expireSession();
+    } else if (result.status == TokenRefreshStatus.transientFailure &&
+        !_disposed &&
+        isAuthenticated) {
+      // Transient refresh failures should recover automatically rather than
+      // leaving the foreground socket permanently disconnected.
+      _scheduleSocketReconnectRetry();
     }
   }
 
@@ -269,6 +282,9 @@ class Network {
           requestUserId == _id) {
         _expireSession();
         return http.Response('Unauthorized', 401);
+      } else {
+        // Never dispatch an unauthenticated request with an empty token.
+        return http.Response('{"message":"Unable to refresh session."}', 503);
       }
     }
 
@@ -525,6 +541,8 @@ class Network {
 
   void connectToServer() {
     if (_hasInternet == false) return;
+    _socketAuthRetryTimer?.cancel();
+    _socketAuthRetryTimer = null;
     if (_token.isEmpty) {
       if (_hasRefreshToken && !_disposed) {
         unawaited(() async {
@@ -533,6 +551,8 @@ class Network {
             _socketService.connect(baseUrl: _baseUrl, token: _token);
           } else if (result.status == TokenRefreshStatus.unauthorized) {
             _expireSession();
+          } else if (result.status == TokenRefreshStatus.transientFailure) {
+            _scheduleSocketReconnectRetry();
           }
         }());
       }
@@ -587,6 +607,8 @@ class Network {
 
   void dispose() {
     _disposed = true;
+    _socketAuthRetryTimer?.cancel();
+    _socketAuthRetryTimer = null;
     _internetSubscription?.cancel();
 
     _socketMessageSubscription.cancel();

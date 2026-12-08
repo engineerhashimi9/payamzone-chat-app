@@ -214,9 +214,10 @@ class _InMemoryChatStore implements ChatStore {
   Future<void> upsertRooms(
     List<Map<String, dynamic>> rooms, {
     bool pruneMissing = false,
+    Set<int> protectedRoomIds = const {},
   }) async {
     if (pruneMissing) {
-      _rooms.clear();
+      _rooms.removeWhere((r) => !protectedRoomIds.contains(r['id']));
     }
     for (final room in rooms) {
       await upsertRoom(room);

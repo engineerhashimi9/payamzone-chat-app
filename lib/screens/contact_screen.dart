@@ -257,13 +257,21 @@ class _ContactTileState extends State<ContactTile> {
     final network = chatData.network;
 
     try {
+      final targetEmail = widget.email.trim().toLowerCase();
       if (chatData.hasInternet == false) {
         final targetName = widget.name.trim().toLowerCase();
-        final cachedRoom = chatData.rooms.where(
+        var cachedRoom = chatData.rooms.where(
           (r) =>
-              r['is_group'] != 1 &&
-              r['name']?.toString().trim().toLowerCase() == targetName,
+              r['peer_email']?.toString().trim().toLowerCase() == targetEmail,
         );
+        if (cachedRoom.isEmpty) {
+          cachedRoom = chatData.rooms.where(
+            (r) =>
+                r['is_group'] != 1 &&
+                r['peer_email'] == null &&
+                r['name']?.toString().trim().toLowerCase() == targetName,
+          );
+        }
         if (cachedRoom.isNotEmpty && cachedRoom.first['id'] is int) {
           Navigator.pushNamed(
             context,
@@ -296,7 +304,11 @@ class _ContactTileState extends State<ContactTile> {
         return;
       }
 
-      await chatData.cacheRoom({'id': roomId, 'name': widget.name});
+      await chatData.cacheRoom({
+        'id': roomId,
+        'name': widget.name,
+        'peer_email': widget.email.trim(),
+      });
       if (!mounted) return;
 
       Navigator.pushNamed(

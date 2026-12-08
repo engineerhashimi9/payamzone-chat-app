@@ -164,14 +164,13 @@ class AuthService {
     return operation;
   }
 
-  // Restore the session and migrate old SQLite tokens inside the serialized
-  // credential queue so concurrent writes cannot interleave.
-  Future<AuthSession?> restoreSession(Map<String, dynamic> savedUser) async {
+  // Restore and migrate local credentials inside the serialized queue
+  // without blocking app startup on network I/O.
+  Future<AuthSession?> restoreSession(Map<String, dynamic> savedUser) {
     final rawId = savedUser['id'];
     final userId = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
-    if (userId == null) return null;
+    if (userId == null) return Future.value(null);
 
-    var needsTokenRefresh = false;
     final restoredSession = _credentialWriteQueue.then((_) async {
       var accessToken = await _storage.read(key: _accessTokenKey);
       var refreshToken = await _storage.read(key: _refreshTokenKey);
@@ -213,7 +212,6 @@ class AuthService {
         await _storage.write(key: _userIdKey, value: userId.toString());
       }
 
-      needsTokenRefresh = !hasAccess && hasRefresh;
       return AuthSession(
         userId: userId,
         name: savedUser['name']?.toString() ?? '',
@@ -226,31 +224,7 @@ class AuthService {
     _credentialWriteQueue = restoredSession
         .then<void>((_) {})
         .catchError((Object _) {});
-    final session = await restoredSession;
-    if (session == null || !needsTokenRefresh) {
-      return session;
-    }
-
-    final refreshResult = await refreshAccessTokenWithStatus();
-    if (refreshResult.status == TokenRefreshStatus.unauthorized) {
-      await clearTokens();
-      return null;
-    }
-    if (refreshResult.isSuccess) {
-      final latestRefresh = await _storage.read(key: _refreshTokenKey);
-      return AuthSession(
-        userId: session.userId,
-        name: session.name,
-        email: session.email,
-        accessToken: refreshResult.accessToken!,
-        refreshToken: latestRefresh ?? session.refreshToken,
-      );
-    }
-
-    // Transient failure while restoring (for example offline at startup):
-    // preserve the session with its refresh token so local chats stay intact
-    // and requests can refresh once connectivity returns.
-    return session;
+    return restoredSession;
   }
 
   Future<void> _deleteAllTokens() async {
@@ -289,7 +263,11 @@ class AuthService {
     final existing = _refreshesInFlight[refreshKey];
     if (existing != null) return existing;
 
-    final future = _performRefresh(refreshToken, userId);
+    final future = _performRefresh(
+      refreshToken,
+      userId,
+      failedToken: failedToken,
+    );
     _refreshesInFlight[refreshKey] = future;
     return future.whenComplete(() {
       if (identical(_refreshesInFlight[refreshKey], future)) {
@@ -298,10 +276,35 @@ class AuthService {
     });
   }
 
+  Future<TokenRefreshResult> _adoptStoredTokenIfRotated({
+    required String refreshTokenSent,
+    required String? expectedUserId,
+    String? failedToken,
+  }) async {
+    final currentRefreshToken = await _storage.read(key: _refreshTokenKey);
+    final currentUserId = await _storage.read(key: _userIdKey);
+    final latestAccessToken = await _storage.read(key: _accessTokenKey);
+    final tokenRotated =
+        currentRefreshToken != null && currentRefreshToken != refreshTokenSent;
+    final accessUpdated =
+        latestAccessToken != null &&
+        latestAccessToken.isNotEmpty &&
+        latestAccessToken != failedToken;
+
+    if (currentUserId == expectedUserId &&
+        latestAccessToken != null &&
+        latestAccessToken.isNotEmpty &&
+        (tokenRotated || accessUpdated)) {
+      return TokenRefreshResult.refreshed(latestAccessToken);
+    }
+    return const TokenRefreshResult.unauthorized();
+  }
+
   Future<TokenRefreshResult> _performRefresh(
     String refreshToken,
-    String? userId,
-  ) async {
+    String? userId, {
+    String? failedToken,
+  }) async {
     try {
       final response = await _apiService.post(
         'api/refresh',
@@ -310,7 +313,13 @@ class AuthService {
       );
 
       if (response.statusCode == 401 || response.statusCode == 403) {
-        return const TokenRefreshResult.unauthorized();
+        // If another isolate rotated the refresh token while this request was
+        // in flight, adopt its newer credentials instead of logging out.
+        return _adoptStoredTokenIfRotated(
+          refreshTokenSent: refreshToken,
+          expectedUserId: userId,
+          failedToken: failedToken,
+        );
       }
       if (response.statusCode != 200) {
         return const TokenRefreshResult.transientFailure();
@@ -333,13 +342,14 @@ class AuthService {
       final currentRefreshToken = await _storage.read(key: _refreshTokenKey);
       final currentUserId = await _storage.read(key: _userIdKey);
       if (currentRefreshToken != refreshToken || currentUserId != userId) {
-        final latestAccessToken = await _storage.read(key: _accessTokenKey);
-        if (currentUserId == userId &&
-            latestAccessToken != null &&
-            latestAccessToken.isNotEmpty) {
-          return TokenRefreshResult.refreshed(latestAccessToken);
-        }
-        return const TokenRefreshResult.transientFailure();
+        final adopted = await _adoptStoredTokenIfRotated(
+          refreshTokenSent: refreshToken,
+          expectedUserId: userId,
+          failedToken: failedToken,
+        );
+        return adopted.isSuccess
+            ? adopted
+            : const TokenRefreshResult.transientFailure();
       }
 
       final saved = await _saveTokens(
@@ -349,14 +359,14 @@ class AuthService {
         expectedUserId: userId,
       );
       if (!saved) {
-        final latestAccessToken = await _storage.read(key: _accessTokenKey);
-        final latestUserId = await _storage.read(key: _userIdKey);
-        if (latestUserId == userId &&
-            latestAccessToken != null &&
-            latestAccessToken.isNotEmpty) {
-          return TokenRefreshResult.refreshed(latestAccessToken);
-        }
-        return const TokenRefreshResult.transientFailure();
+        final adopted = await _adoptStoredTokenIfRotated(
+          refreshTokenSent: refreshToken,
+          expectedUserId: userId,
+          failedToken: failedToken,
+        );
+        return adopted.isSuccess
+            ? adopted
+            : const TokenRefreshResult.transientFailure();
       }
       return TokenRefreshResult.refreshed(newAccessToken);
     } catch (_) {

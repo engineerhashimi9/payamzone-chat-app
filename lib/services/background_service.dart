@@ -45,15 +45,18 @@ bool _desiredRunning = false;
 int _controlGeneration = 0;
 Future<void> _controlQueue = Future.value();
 StreamSubscription<Map<String, dynamic>?>? _visibilityRequestSubscription;
-void Function(int roomId)? _notificationTapHandler;
+bool Function(int roomId)? _notificationTapHandler;
 int? _pendingNotificationRoomId;
 
-void setNotificationTapHandler(void Function(int roomId)? handler) {
+void setNotificationTapHandler(bool Function(int roomId)? handler) {
   _notificationTapHandler = handler;
   if (handler != null && _pendingNotificationRoomId != null) {
     final pendingRoomId = _pendingNotificationRoomId!;
-    _pendingNotificationRoomId = null;
-    handler(pendingRoomId);
+    if (handler(pendingRoomId)) {
+      if (_pendingNotificationRoomId == pendingRoomId) {
+        _pendingNotificationRoomId = null;
+      }
+    }
   }
 }
 
@@ -63,16 +66,19 @@ int? takePendingNotificationRoomId() {
   return roomId;
 }
 
+void clearPendingNotificationRoomId() {
+  _pendingNotificationRoomId = null;
+}
+
 void _handleNotificationPayload(String? payload) {
   final roomId = _parseId(payload);
   if (roomId == null || roomId <= 0) return;
 
   final handler = _notificationTapHandler;
-  if (handler != null) {
-    handler(roomId);
-  } else {
-    _pendingNotificationRoomId = roomId;
+  if (handler != null && handler(roomId)) {
+    return;
   }
+  _pendingNotificationRoomId = roomId;
 }
 
 enum _BackgroundRefreshStatus { updated, unauthorized, transientFailure }
@@ -293,21 +299,6 @@ Future<void> onStart(ServiceInstance service) async {
     await service.stopSelf();
   }
 
-  visibilitySubscription = service.on('appVisibility').listen((event) {
-    final foreground = event?['foreground'];
-    if (foreground is bool) {
-      appIsForeground = foreground;
-    }
-  });
-
-  stopSubscription = service.on('stopService').listen((_) async {
-    await shutdown();
-  });
-
-  // Ask the UI isolate (if running) for the latest visibility state now that
-  // the `appVisibility` listener is registered.
-  service.invoke('requestAppVisibility');
-
   Future<_BackgroundRefreshResult> refreshAccessToken({
     required String failedToken,
   }) async {
@@ -348,6 +339,20 @@ Future<void> onStart(ServiceInstance service) async {
           .timeout(const Duration(seconds: 30));
 
       if (response.statusCode == 401 || response.statusCode == 403) {
+        // Check whether the foreground UI isolate already rotated the tokens
+        // while this refresh request was in flight before logging out.
+        final currentRefresh = await storage.read(key: 'refresh_token');
+        final currentAccess = await storage.read(key: 'access_token');
+        final currentUserId = await storage.read(key: 'user_id');
+        if (currentUserId == storedUserId &&
+            currentAccess != null &&
+            currentAccess.isNotEmpty &&
+            (currentRefresh != refreshToken || currentAccess != failedToken)) {
+          return _BackgroundRefreshResult.updated(
+            currentAccess,
+            userId: parsedStoredUserId,
+          );
+        }
         debugPrint(
           '[Payamzone Background] Token refresh rejected: ${response.statusCode}',
         );
@@ -375,6 +380,18 @@ Future<void> onStart(ServiceInstance service) async {
       final latestUserId = await storage.read(key: 'user_id');
       if (latestUserId != storedUserId) {
         return const _BackgroundRefreshResult.unauthorized();
+      }
+
+      final currentRefresh = await storage.read(key: 'refresh_token');
+      if (currentRefresh != refreshToken) {
+        final currentAccess = await storage.read(key: 'access_token');
+        if (currentAccess != null && currentAccess.isNotEmpty) {
+          return _BackgroundRefreshResult.updated(
+            currentAccess,
+            userId: parsedStoredUserId,
+          );
+        }
+        return const _BackgroundRefreshResult.transientFailure();
       }
 
       final newRefreshToken = decoded['refresh_token']?.toString();
@@ -409,7 +426,10 @@ Future<void> onStart(ServiceInstance service) async {
 
   Future<void> syncRooms() async {
     final currentSocket = socket;
-    if (stopped || isSyncingRooms || currentSocket?.connected != true) {
+    if (stopped ||
+        appIsForeground ||
+        isSyncingRooms ||
+        currentSocket?.connected != true) {
       return;
     }
 
@@ -590,7 +610,7 @@ Future<void> onStart(ServiceInstance service) async {
   };
 
   connectSocket = () async {
-    if (stopped || token.isEmpty) return;
+    if (stopped || appIsForeground || token.isEmpty) return;
 
     authRetryTimer?.cancel();
     authRetryTimer = null;
@@ -674,7 +694,37 @@ Future<void> onStart(ServiceInstance service) async {
     newSocket.connect();
   };
 
-  await connectSocket();
+  visibilitySubscription = service.on('appVisibility').listen((event) {
+    final foreground = event?['foreground'];
+    if (foreground is bool && foreground != appIsForeground) {
+      appIsForeground = foreground;
+      if (foreground) {
+        // Keep a single active Socket.IO connection in the foreground isolate
+        // to eliminate dual socket traffic and token-refresh races.
+        authRetryTimer?.cancel();
+        authRetryTimer = null;
+        socket?.disconnect();
+        socket?.dispose();
+        socket = null;
+        joinedRoomIds.clear();
+        updateServiceStatus('Connected in app');
+      } else {
+        unawaited(connectSocket());
+      }
+    }
+  });
+
+  stopSubscription = service.on('stopService').listen((_) async {
+    await shutdown();
+  });
+
+  // Ask the UI isolate (if running) for the latest visibility state now that
+  // the `appVisibility` listener is registered.
+  service.invoke('requestAppVisibility');
+
+  if (!appIsForeground) {
+    await connectSocket();
+  }
 
   roomSyncTimer = Timer.periodic(
     const Duration(minutes: 2),

@@ -208,6 +208,31 @@ void main() {
         expect(storage.values['refresh_token'], 'refresh-only');
       },
     );
+
+    test(
+      'post-401 refresh re-check adopts credentials rotated by another isolate',
+      () async {
+        final storage = _InMemorySecureStorage()
+          ..values['user_id'] = '7'
+          ..values['access_token'] = 'access-1'
+          ..values['refresh_token'] = 'refresh-1';
+
+        final client = MockClient((request) async {
+          // Simulate background isolate rotating storage while request was in flight.
+          storage.values['access_token'] = 'access-bg';
+          storage.values['refresh_token'] = 'refresh-bg';
+          return http.Response('Refresh already consumed', 401);
+        });
+        final api = ApiService(baseUrl: 'https://example.com', client: client);
+        final auth = AuthService(apiService: api, storage: storage);
+
+        final result = await auth.refreshAccessTokenWithStatus(
+          failedToken: 'access-1',
+        );
+        expect(result.status, TokenRefreshStatus.refreshed);
+        expect(result.accessToken, 'access-bg');
+      },
+    );
   });
 
   group('ChatData offline queue and contacts', () {
@@ -278,6 +303,63 @@ void main() {
         ]);
         final ids = chatData.messages.map((m) => m['id'] as int).toSet();
         expect(ids.length, 3);
+      },
+    );
+
+    test(
+      'keeps sent delivery status immutable and coerces blank client_message_id',
+      () async {
+        final store = ChatDatabase.forTest();
+        addTearDown(store.close);
+        await store.upsertRoom({'id': 40, 'name': 'Safety Room'});
+
+        await store.upsertMessage({
+          'id': 1001,
+          'room_id': 40,
+          'author_id': 1,
+          'author': 'Me',
+          'content': 'Already delivered',
+          'client_message_id': 'cid-delivered',
+          'delivery_status': 'sent',
+          'created_at': '2026-12-01T00:00:00Z',
+        });
+
+        // A late ACK timeout or retry mark must not downgrade a sent message.
+        expect(await store.markMessageSending('cid-delivered'), 0);
+        expect(
+          await store.updateMessageDelivery(
+            'cid-delivered',
+            'pending',
+            error: 'timeout',
+          ),
+          0,
+        );
+        expect((await store.getMessage(1001))?['delivery_status'], 'sent');
+
+        // Multiple messages with empty-string client_message_id must coexist.
+        await store.upsertMessage({
+          'id': 1002,
+          'room_id': 40,
+          'author_id': 2,
+          'author': 'Alice',
+          'content': 'First blank cid',
+          'client_message_id': '',
+          'created_at': '2026-12-01T00:01:00Z',
+        });
+        await store.upsertMessage({
+          'id': 1003,
+          'room_id': 40,
+          'author_id': 2,
+          'author': 'Alice',
+          'content': 'Second blank cid',
+          'client_message_id': '',
+          'created_at': '2026-12-01T00:02:00Z',
+        });
+
+        final msgs = await store.getMessages(40);
+        expect(msgs.length, 3);
+        expect((await store.getMessage(1002))?['client_message_id'], isNull);
+        expect((await store.getMessage(1003))?['client_message_id'], isNull);
       },
     );
   });

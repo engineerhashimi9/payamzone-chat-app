@@ -18,6 +18,7 @@ class ThemeController extends ChangeNotifier {
   bool _disposed = false;
   int _themeModeRevision = 0;
   int _colorThemeRevision = 0;
+  Future<void>? _loadInFlight;
 
   ThemeController({ChatStore? store})
     : _store = store ?? ChatDatabase.instance {
@@ -43,7 +44,20 @@ class ThemeController extends ChangeNotifier {
     _cachedDarkTheme = null;
   }
 
-  Future<void> load() async {
+  Future<void> load() {
+    final existing = _loadInFlight;
+    if (existing != null) return existing;
+
+    final future = _performLoad();
+    _loadInFlight = future;
+    return future.whenComplete(() {
+      if (identical(_loadInFlight, future)) {
+        _loadInFlight = null;
+      }
+    });
+  }
+
+  Future<void> _performLoad() async {
     final modeRevision = _themeModeRevision;
     final colorRevision = _colorThemeRevision;
     try {

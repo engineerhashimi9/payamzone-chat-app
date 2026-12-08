@@ -49,13 +49,29 @@ class ChatData extends ChangeNotifier {
 
   bool _disposed = false;
   bool _isFlushingMessages = false;
+  bool _flushMessagesRequested = false;
   bool _isSyncingContacts = false;
   bool _contactSyncRequested = false;
   bool _sessionExpired = false;
   int? _activeRoomId;
   int _activeRoomGeneration = 0;
   int _sessionGeneration = 0;
-  int _lastLocalMessageId = 0;
+  int _lastLocalId = 0;
+  int _roomsMutationRevision = 0;
+  final Set<int> _protectedRoomIdsDuringRefresh = {};
+
+  int _nextLocalId() {
+    final nowMicros = DateTime.now().toUtc().microsecondsSinceEpoch;
+    _lastLocalId = min(-nowMicros, _lastLocalId - 1);
+    return _lastLocalId;
+  }
+
+  void _recordRoomMutation(int roomId) {
+    _roomsMutationRevision++;
+    if (roomId > 0) {
+      _protectedRoomIdsDuringRefresh.add(roomId);
+    }
+  }
 
   ChatData({ChatStore? database, Network? network})
     : _database = database ?? ChatDatabase.instance,
@@ -119,6 +135,7 @@ class ChatData extends ChangeNotifier {
     await _ready;
     _sessionGeneration++;
     _activeRoomGeneration++;
+    clearPendingNotificationRoomId();
     await stopBackgroundService();
     await _network.logout();
     await stopBackgroundService();
@@ -130,9 +147,11 @@ class ChatData extends ChangeNotifier {
     _activeRoomId = null;
     _oldestServerMessageId = null;
     _refreshRoomsInFlight = null;
+    _protectedRoomIdsDuringRefresh.clear();
     _hasMoreMessages = true;
     _isLoadingOlder = false;
     _isFlushingMessages = false;
+    _flushMessagesRequested = false;
     _isSyncingContacts = false;
     _contactSyncRequested = false;
     _sessionExpired = true;
@@ -210,6 +229,7 @@ class ChatData extends ChangeNotifier {
     } else {
       // A different account is logging in — clear previous user's cached data.
       _sessionGeneration++;
+      clearPendingNotificationRoomId();
       await stopBackgroundService();
       _network.resetForAccountSwitch();
       await _database.logoutUser();
@@ -219,7 +239,9 @@ class ChatData extends ChangeNotifier {
       _activeRoomId = null;
       _oldestServerMessageId = null;
       _refreshRoomsInFlight = null;
+      _protectedRoomIdsDuringRefresh.clear();
       _isFlushingMessages = false;
+      _flushMessagesRequested = false;
       _isSyncingContacts = false;
       _contactSyncRequested = false;
       await _database.insertUser(session);
@@ -298,6 +320,7 @@ class ChatData extends ChangeNotifier {
     if (normalized == null) {
       throw ArgumentError('The message is missing required fields.');
     }
+    _recordRoomMutation(roomId);
     await _database.upsertMessage(normalized);
     if (_disposed || sessionGeneration != _sessionGeneration) return;
     await _database.updateRoomLastMessage(
@@ -337,6 +360,8 @@ class ChatData extends ChangeNotifier {
     if (_disposed || !_network.isAuthenticated) return;
     final sessionGeneration = _sessionGeneration;
     final userId = _network.getUser();
+    final startMutationRevision = _roomsMutationRevision;
+    _protectedRoomIdsDuringRefresh.clear();
 
     // 1. Get rooms from server.
     final remoteRooms = await _network.getUserRooms();
@@ -347,8 +372,19 @@ class ChatData extends ChangeNotifier {
     }
 
     // 2. Save or update all rooms in a single SQLite transaction, pruning
-    // rooms the user was removed from or deleted on the server.
-    await _database.upsertRooms(remoteRooms, pruneMissing: true);
+    // rooms deleted on the server while protecting the currently open room and
+    // any rooms mutated locally while this request was in flight.
+    final protectedIds = <int>{};
+    if (_activeRoomId != null) protectedIds.add(_activeRoomId!);
+    if (_network.activeRoomId != null) protectedIds.add(_network.activeRoomId!);
+    if (startMutationRevision != _roomsMutationRevision) {
+      protectedIds.addAll(_protectedRoomIdsDuringRefresh);
+    }
+    await _database.upsertRooms(
+      remoteRooms,
+      pruneMissing: true,
+      protectedRoomIds: protectedIds,
+    );
 
     // 3. Read the updated local database.
     final localRooms = await _database.getRooms();
@@ -399,6 +435,7 @@ class ChatData extends ChangeNotifier {
       final name = raw['name']?.toString().trim();
 
       if (id != null && name != null && name.isNotEmpty) {
+        _recordRoomMutation(id);
         await _database.upsertRoom({...raw, 'id': id, 'name': name});
         if (_disposed || sessionGeneration != _sessionGeneration) return;
         await _refreshLocalRooms(sessionGeneration);
@@ -445,9 +482,7 @@ class ChatData extends ChangeNotifier {
 
     final existing = await _database.getContactByEmail(email);
     if (_disposed || sessionGeneration != _sessionGeneration) return;
-    final id =
-        _parseId(existing?['id']) ??
-        -DateTime.now().toUtc().microsecondsSinceEpoch;
+    final id = _parseId(existing?['id']) ?? _nextLocalId();
     final localContact = <String, dynamic>{
       'id': id,
       'name': name,
@@ -622,6 +657,10 @@ class ChatData extends ChangeNotifier {
     _activeRoomGeneration++;
 
     // Clear secure tokens and disconnect Socket.IO.
+    _sessionGeneration++;
+    _activeRoomGeneration++;
+    clearPendingNotificationRoomId();
+
     await stopBackgroundService();
     await _network.logout();
     // A service start may have been in flight when logout began. Stop again
@@ -638,13 +677,14 @@ class ChatData extends ChangeNotifier {
     _activeRoomId = null;
     _oldestServerMessageId = null;
     _refreshRoomsInFlight = null;
+    _protectedRoomIdsDuringRefresh.clear();
     _hasMoreMessages = true;
     _isLoadingOlder = false;
     _sessionExpired = false;
     _isFlushingMessages = false;
+    _flushMessagesRequested = false;
     _isSyncingContacts = false;
     _contactSyncRequested = false;
-    _refreshRoomsInFlight = null;
 
     if (!_disposed) {
       notifyListeners();
@@ -723,6 +763,14 @@ class ChatData extends ChangeNotifier {
       return null;
     }
 
+    final rawClientId =
+        (raw['client_message_id'] ?? raw['clientMessageId'] ?? raw['client_id'])
+            ?.toString()
+            .trim();
+    final clientMessageId = (rawClientId == null || rawClientId.isEmpty)
+        ? null
+        : rawClientId;
+
     return {
       'id': id,
       'room_id': roomId,
@@ -732,10 +780,7 @@ class ChatData extends ChangeNotifier {
       'author': (raw['author'] ?? raw['sender'] ?? 'Unknown').toString(),
       'content': content,
       'created_at': normalizeTimestampString(raw['created_at']),
-      'client_message_id':
-          raw['client_message_id'] ??
-          raw['clientMessageId'] ??
-          raw['client_id'],
+      'client_message_id': clientMessageId,
       'delivery_status': 'sent',
     };
   }
@@ -777,6 +822,7 @@ class ChatData extends ChangeNotifier {
           _rooms[existingRoomIndex]['name']?.toString() ==
               'Chat #$targetRoomId';
 
+      _recordRoomMutation(targetRoomId);
       await _database.upsertMessage(message);
       if (_disposed || sessionGeneration != _sessionGeneration) return;
       await _database.updateRoomLastMessage(
@@ -972,6 +1018,10 @@ class ChatData extends ChangeNotifier {
     await _ready;
     if (_disposed || sessionGeneration != _sessionGeneration) return;
 
+    final roomId = parseIntId(room['id']);
+    if (roomId != null) {
+      _recordRoomMutation(roomId);
+    }
     await _database.upsertRoom(room);
     if (_disposed || sessionGeneration != _sessionGeneration) return;
 
@@ -1010,8 +1060,7 @@ class ChatData extends ChangeNotifier {
     final clientMessageId =
         '${userId}_${timestamp}_${Random.secure().nextInt(1 << 32)}';
 
-    final localId = min(-timestamp, _lastLocalMessageId - 1);
-    _lastLocalMessageId = localId;
+    final localId = _nextLocalId();
     final senderName = _network.getUserName().trim().isNotEmpty
         ? _network.getUserName().trim()
         : (_user['name']?.toString().trim().isNotEmpty == true
@@ -1032,6 +1081,7 @@ class ChatData extends ChangeNotifier {
     };
 
     // Save before attempting network delivery.
+    _recordRoomMutation(roomId);
     await _database.upsertMessage(queuedMessage);
     if (_disposed || sessionGeneration != _sessionGeneration) return;
     await _database.updateRoomLastMessage(
@@ -1066,7 +1116,11 @@ class ChatData extends ChangeNotifier {
   }
 
   Future<void> flushPendingMessages() async {
-    if (_disposed || _isFlushingMessages || !_network.isSocketConnected) {
+    if (_disposed || !_network.isSocketConnected) {
+      return;
+    }
+    if (_isFlushingMessages) {
+      _flushMessagesRequested = true;
       return;
     }
 
@@ -1077,94 +1131,100 @@ class ChatData extends ChangeNotifier {
     try {
       await _ready;
 
-      final pendingMessages = await _database.getPendingMessages();
+      do {
+        _flushMessagesRequested = false;
+        final pendingMessages = await _database.getPendingMessages();
 
-      for (final localMessage in pendingMessages) {
-        if (_disposed ||
-            sessionGeneration != _sessionGeneration ||
-            userId != _network.getUser() ||
-            !_network.isSocketConnected) {
-          break;
-        }
+        for (final localMessage in pendingMessages) {
+          if (_disposed ||
+              sessionGeneration != _sessionGeneration ||
+              userId != _network.getUser() ||
+              !_network.isSocketConnected) {
+            break;
+          }
 
-        final clientMessageId = localMessage['client_message_id']?.toString();
+          final clientMessageId = localMessage['client_message_id']?.toString();
+          final roomId = _parseId(localMessage['room_id']);
+          final content = localMessage['content']?.toString();
 
-        final roomId = _parseId(localMessage['room_id']);
+          if (clientMessageId == null ||
+              roomId == null ||
+              content == null ||
+              content.trim().isEmpty) {
+            continue;
+          }
 
-        final content = localMessage['content']?.toString();
+          // Set status to sending and increment attempts.
+          final marked = await _database.markMessageSending(clientMessageId);
+          if (marked == 0) continue;
 
-        if (clientMessageId == null ||
-            roomId == null ||
-            content == null ||
-            content.trim().isEmpty) {
-          continue;
-        }
+          await _reloadActiveRoomMessages(roomId);
 
-        // Set status to sending and increment attempts.
-        await _database.markMessageSending(clientMessageId);
-
-        await _reloadActiveRoomMessages(roomId);
-
-        final response = await _network.sendMessageWithAck(
-          roomId,
-          content,
-          clientMessageId: clientMessageId,
-        );
-
-        if (_disposed ||
-            sessionGeneration != _sessionGeneration ||
-            userId != _network.getUser()) {
-          break;
-        }
-
-        final responseStatus = response['status']?.toString();
-        final success = responseStatus == 'ok' || responseStatus == 'success';
-
-        if (success) {
-          final rawResponse = response['message'];
-          final ackMessage = rawResponse is Map
-              ? Map<String, dynamic>.from(rawResponse)
-              : response;
-
-          final normalized = _normalizeMessage(
-            ackMessage,
-            fallbackRoomId: roomId,
+          final response = await _network.sendMessageWithAck(
+            roomId,
+            content,
+            clientMessageId: clientMessageId,
           );
 
-          if (normalized != null &&
-              normalized['id'] is int &&
-              normalized['id'] as int > 0) {
-            await _database.upsertMessage({
-              ...normalized,
-              'client_message_id': clientMessageId,
-              'delivery_status': 'sent',
-              'last_error': null,
-            });
+          if (_disposed ||
+              sessionGeneration != _sessionGeneration ||
+              userId != _network.getUser()) {
+            break;
+          }
+
+          final responseStatus = response['status']?.toString();
+          final success = responseStatus == 'ok' || responseStatus == 'success';
+
+          if (success) {
+            final rawResponse = response['message'];
+            final ackMessage = rawResponse is Map
+                ? Map<String, dynamic>.from(rawResponse)
+                : response;
+
+            final normalized = _normalizeMessage(
+              ackMessage,
+              fallbackRoomId: roomId,
+            );
+
+            if (normalized != null &&
+                normalized['id'] is int &&
+                normalized['id'] as int > 0) {
+              await _database.upsertMessage({
+                ...normalized,
+                'client_message_id': clientMessageId,
+                'delivery_status': 'sent',
+                'last_error': null,
+              });
+            } else {
+              await _database.updateMessageDelivery(
+                clientMessageId,
+                'sent',
+                error: null,
+              );
+            }
           } else {
+            final reason = response['reason']?.toString();
+
+            final transientFailure = {
+              'timeout',
+              'not_connected',
+              'connection_error',
+            }.contains(reason);
+
             await _database.updateMessageDelivery(
               clientMessageId,
-              'sent',
-              error: null,
+              transientFailure ? 'pending' : 'failed',
+              error: reason ?? 'Message delivery failed.',
             );
           }
-        } else {
-          final reason = response['reason']?.toString();
 
-          final transientFailure = {
-            'timeout',
-            'not_connected',
-            'connection_error',
-          }.contains(reason);
-
-          await _database.updateMessageDelivery(
-            clientMessageId,
-            transientFailure ? 'pending' : 'failed',
-            error: reason ?? 'Message delivery failed.',
-          );
+          await _reloadActiveRoomMessages(roomId);
         }
-
-        await _reloadActiveRoomMessages(roomId);
-      }
+      } while (_flushMessagesRequested &&
+          !_disposed &&
+          sessionGeneration == _sessionGeneration &&
+          userId == _network.getUser() &&
+          _network.isSocketConnected);
     } catch (error) {
       debugPrint('Offline queue processing failed: $error');
     } finally {

@@ -53,24 +53,39 @@ class _MainShellScreenState extends State<MainShellScreen>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      setNotificationTapHandler(_handleNotificationRoomTap);
       final pendingRoomId = takePendingNotificationRoomId();
-      if (pendingRoomId == null) return;
-      final chatData = context.read<ChatData>();
-      if (!chatData.network.isAuthenticated) return;
-      final matching = chatData.rooms.where((r) => r['id'] == pendingRoomId);
-      final roomName = matching.isEmpty
-          ? null
-          : matching.first['name']?.toString();
-      Navigator.pushNamed(
-        context,
-        '/chat',
-        arguments: {
-          'net': chatData.network,
-          'room': pendingRoomId,
-          if (roomName != null && roomName.isNotEmpty) 'roomName': roomName,
-        },
-      );
+      if (pendingRoomId != null) {
+        _handleNotificationRoomTap(pendingRoomId);
+      }
     });
+  }
+
+  bool _handleNotificationRoomTap(int roomId) {
+    if (!mounted) return false;
+    final chatData = context.read<ChatData>();
+    if (!chatData.network.isAuthenticated) return false;
+
+    if (chatData.activeRoomId == roomId) {
+      return true;
+    }
+
+    final matching = chatData.rooms.where((r) => r['id'] == roomId);
+    final roomName = matching.isEmpty
+        ? null
+        : matching.first['name']?.toString();
+
+    final navigator = Navigator.of(context);
+    navigator.popUntil((route) => route.isFirst);
+    navigator.pushNamed(
+      '/chat',
+      arguments: {
+        'net': chatData.network,
+        'room': roomId,
+        if (roomName != null && roomName.isNotEmpty) 'roomName': roomName,
+      },
+    );
+    return true;
   }
 
   @override
@@ -78,7 +93,11 @@ class _MainShellScreenState extends State<MainShellScreen>
     if (state == AppLifecycleState.resumed) {
       _isAppForeground = true;
       if (mounted) {
-        unawaited(context.read<ChatData>().syncRoomsIfPossible());
+        final chatData = context.read<ChatData>();
+        if (!chatData.isSocketConnected && chatData.hasInternet != false) {
+          chatData.network.connectToServer();
+        }
+        unawaited(chatData.syncRoomsIfPossible());
       }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
@@ -97,6 +116,7 @@ class _MainShellScreenState extends State<MainShellScreen>
 
   @override
   void dispose() {
+    setNotificationTapHandler(null);
     _roomSyncTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();

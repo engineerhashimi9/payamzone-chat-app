@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:bitcoin_project/database/chat_data.dart';
@@ -399,6 +401,122 @@ void main() {
         'Yesterday',
       );
       await store.close();
+    },
+  );
+
+  test(
+    'upgrades v4 schema to v5 without deadlock and protects pending rooms on prune',
+    () async {
+      final tempDir = Directory.systemTemp.createTempSync('payamzone_v4_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+      final dbPath = p.join(tempDir.path, 'legacy_chats.db');
+
+      final v4Db = await openDatabase(
+        dbPath,
+        version: 4,
+        singleInstance: false,
+        onCreate: (db, version) async {
+          await db.execute('''
+            CREATE TABLE rooms (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              name VARCHAR(250) NOT NULL,
+              is_group INTEGER NOT NULL DEFAULT 0,
+              last_message TEXT DEFAULT NULL,
+              updated_at TEXT DEFAULT NULL,
+              created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE messages (
+              id INTEGER PRIMARY KEY,
+              room_id INTEGER NOT NULL,
+              author_id INTEGER,
+              author VARCHAR(250) NOT NULL,
+              content TEXT NOT NULL,
+              delivery_status TEXT NOT NULL DEFAULT 'sent',
+              created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+              retry_count INTEGER NOT NULL DEFAULT 0,
+              last_error TEXT,
+              client_message_id varchar(250) DEFAULT NULL,
+              FOREIGN KEY (room_id) REFERENCES rooms (id)
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE contacts (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              name VARCHAR(250) NOT NULL,
+              email VARCHAR(250) NOT NULL,
+              is_contact INTEGER NOT NULL DEFAULT 0,
+              sync_status TEXT NOT NULL DEFAULT 'synced',
+              created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE user (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              refresh_token VARCHAR(250) DEFAULT NULL,
+              access_token VARCHAR(250) DEFAULT NULL,
+              name VARCHAR(250) DEFAULT NULL,
+              email VARCHAR(250) DEFAULT NULL,
+              created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE app_settings (
+              key TEXT PRIMARY KEY,
+              value TEXT NOT NULL
+            )
+          ''');
+        },
+      );
+      await v4Db.insert('rooms', {'id': 1, 'name': 'Kept Room'});
+      await v4Db.insert('messages', {
+        'id': 10,
+        'room_id': 1,
+        'author_id': 2,
+        'author': 'Alice',
+        'content': 'Pending msg',
+        'delivery_status': 'pending',
+        'client_message_id': 'pend-1',
+      });
+      await v4Db.insert('messages', {
+        'id': 11,
+        'room_id': 999,
+        'author_id': 2,
+        'author': 'Orphan',
+        'content': 'Should be removed',
+        'client_message_id': '',
+      });
+      await v4Db.close();
+
+      // Opening at v5 must upgrade without transaction deadlock.
+      final upgradedStore = ChatDatabase.forTest(dbPath);
+      addTearDown(upgradedStore.close);
+
+      final migratedMsgs = await upgradedStore.getAllMessage();
+      expect(migratedMsgs.length, 1);
+      expect(migratedMsgs.first['content'], 'Pending msg');
+
+      // Pruning rooms with empty server list still preserves rooms with pending messages.
+      await upgradedStore.upsertRooms([], pruneMissing: true);
+      expect((await upgradedStore.getRooms()).map((r) => r['id']), [1]);
+
+      // Chunked pruning handles >1000 rows beyond SQLite's 999-parameter limit.
+      final bulkContacts = List.generate(
+        1050,
+        (i) => {'id': i + 1, 'name': 'User $i', 'email': 'user$i@example.com'},
+      );
+      await upgradedStore.upsertContacts(bulkContacts);
+      expect((await upgradedStore.getContacts()).length, 1050);
+
+      await upgradedStore.upsertContacts([
+        {'id': 1, 'name': 'User 0', 'email': 'user0@example.com'},
+      ], pruneMissing: true);
+      expect((await upgradedStore.getContacts()).length, 1);
+      expect(
+        (await upgradedStore.getContactByEmail('USER0@EXAMPLE.COM'))?['id'],
+        1,
+      );
     },
   );
 }

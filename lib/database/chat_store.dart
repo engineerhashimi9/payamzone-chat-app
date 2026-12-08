@@ -52,6 +52,7 @@ abstract interface class ChatStore {
   Future<void> upsertRooms(
     List<Map<String, dynamic>> rooms, {
     bool pruneMissing = false,
+    Set<int> protectedRoomIds = const {},
   });
 
   Future<int> upsertContact(Map<String, dynamic> contact);
@@ -156,6 +157,7 @@ class ChatDatabase implements ChatStore {
         is_group INTEGER NOT NULL DEFAULT 0,
         last_message TEXT DEFAULT NULL,
         updated_at TEXT DEFAULT NULL,
+        peer_email TEXT DEFAULT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
     ''');
@@ -237,43 +239,54 @@ class ChatDatabase implements ChatStore {
       await _createPerformanceIndexes(db);
     }
     if (oldVersion < 5) {
-      await db.transaction((txn) async {
-        // Remove any orphaned messages before enabling ON DELETE CASCADE.
-        await txn.execute(
-          'DELETE FROM messages WHERE room_id NOT IN (SELECT id FROM rooms)',
+      // sqflite already runs onUpgrade inside an active transaction; nested
+      // db.transaction() calls would deadlock waiting on the outer transaction.
+      final roomColumns = await db.rawQuery('PRAGMA table_info(rooms)');
+      final hasPeerEmail = roomColumns.any(
+        (col) => col['name']?.toString() == 'peer_email',
+      );
+      if (!hasPeerEmail) {
+        await db.execute(
+          'ALTER TABLE rooms ADD COLUMN peer_email TEXT DEFAULT NULL',
         );
-        await txn.execute('''
-          CREATE TABLE messages_v5 (
-            id INTEGER PRIMARY KEY,
-            room_id INTEGER NOT NULL,
-            author_id INTEGER,
-            author VARCHAR(250) NOT NULL,
-            content TEXT NOT NULL,
-            delivery_status TEXT NOT NULL DEFAULT 'sent',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            retry_count INTEGER NOT NULL DEFAULT 0,
-            last_error TEXT,
-            client_message_id varchar(250) DEFAULT NULL,
-            FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
-          )
-        ''');
-        await txn.execute('''
-          INSERT INTO messages_v5 (
-            id, room_id, author_id, author, content,
-            delivery_status, created_at, retry_count, last_error, client_message_id
-          )
-          SELECT
-            id, room_id, author_id, author, content,
-            delivery_status, created_at, retry_count, last_error, client_message_id
-          FROM messages
-        ''');
-        await txn.execute('DROP TABLE messages');
-        await txn.execute('ALTER TABLE messages_v5 RENAME TO messages');
-        await txn.execute('''
-          CREATE UNIQUE INDEX IF NOT EXISTS index_messages_client_message_id
-          ON messages(client_message_id)
-        ''');
-      });
+      }
+
+      // Remove any orphaned messages before enabling ON DELETE CASCADE.
+      await db.execute(
+        'DELETE FROM messages WHERE room_id NOT IN (SELECT id FROM rooms)',
+      );
+      await db.execute('''
+        CREATE TABLE messages_v5 (
+          id INTEGER PRIMARY KEY,
+          room_id INTEGER NOT NULL,
+          author_id INTEGER,
+          author VARCHAR(250) NOT NULL,
+          content TEXT NOT NULL,
+          delivery_status TEXT NOT NULL DEFAULT 'sent',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          retry_count INTEGER NOT NULL DEFAULT 0,
+          last_error TEXT,
+          client_message_id varchar(250) DEFAULT NULL,
+          FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
+        )
+      ''');
+      await db.execute('''
+        INSERT INTO messages_v5 (
+          id, room_id, author_id, author, content,
+          delivery_status, created_at, retry_count, last_error, client_message_id
+        )
+        SELECT
+          id, room_id, author_id, author, content,
+          delivery_status, created_at, retry_count, last_error,
+          NULLIF(TRIM(client_message_id), '')
+        FROM messages
+      ''');
+      await db.execute('DROP TABLE messages');
+      await db.execute('ALTER TABLE messages_v5 RENAME TO messages');
+      await db.execute('''
+        CREATE UNIQUE INDEX IF NOT EXISTS index_messages_client_message_id
+        ON messages(client_message_id)
+      ''');
       await _createPerformanceIndexes(db);
     }
   }
@@ -412,7 +425,7 @@ class ChatDatabase implements ChatStore {
     final db = await database;
     final result = await db.query(
       'contacts',
-      where: 'LOWER(email) = LOWER(?)',
+      where: 'email = ? COLLATE NOCASE',
       whereArgs: [email.trim()],
       limit: 1,
     );
@@ -485,7 +498,7 @@ class ChatDatabase implements ChatStore {
 
     final byEmail = await txn.query(
       'contacts',
-      where: 'LOWER(email) = LOWER(?)',
+      where: 'email = ? COLLATE NOCASE',
       whereArgs: [email],
       limit: 1,
     );
@@ -505,6 +518,34 @@ class ChatDatabase implements ChatStore {
     return db.transaction((txn) => _upsertContactTxn(txn, contact));
   }
 
+  static const int _maxSqlInBatch = 500;
+
+  Future<void> _pruneMissingIds(
+    Transaction txn,
+    String table,
+    Set<int> keepIds, {
+    String? whereClause,
+  }) async {
+    final rows = await txn.query(table, columns: ['id'], where: whereClause);
+    final idsToDelete = <int>[];
+    for (final row in rows) {
+      final id = parseIntId(row['id']);
+      if (id != null && !keepIds.contains(id)) {
+        idsToDelete.add(id);
+      }
+    }
+    if (idsToDelete.isEmpty) return;
+
+    for (var start = 0; start < idsToDelete.length; start += _maxSqlInBatch) {
+      final end = (start + _maxSqlInBatch < idsToDelete.length)
+          ? start + _maxSqlInBatch
+          : idsToDelete.length;
+      final batch = idsToDelete.sublist(start, end);
+      final placeholders = List.filled(batch.length, '?').join(', ');
+      await txn.delete(table, where: 'id IN ($placeholders)', whereArgs: batch);
+    }
+  }
+
   @override
   Future<void> upsertContacts(
     List<Map<String, dynamic>> contacts, {
@@ -513,37 +554,18 @@ class ChatDatabase implements ChatStore {
     if (contacts.isEmpty && !pruneMissing) return;
     final db = await database;
     await db.transaction((txn) async {
-      final remoteIds = <int>[];
+      final remoteIds = <int>{};
       for (final contact in contacts) {
         final id = await _upsertContactTxn(txn, contact);
         remoteIds.add(id);
       }
       if (pruneMissing) {
-        if (remoteIds.isEmpty) {
-          await txn.delete('contacts', where: "sync_status != 'pending'");
-        } else {
-          final placeholders = List.filled(remoteIds.length, '?').join(', ');
-          await txn.delete(
-            'contacts',
-            where: "sync_status != 'pending' AND id NOT IN ($placeholders)",
-            whereArgs: remoteIds,
-          );
-        }
-      }
-      if (pruneMissing) {
-        if (remoteIds.isEmpty) {
-          await txn.delete(
-            'contacts',
-            where: "sync_status != 'pending'",
-          );
-        } else {
-          final placeholders = List.filled(remoteIds.length, '?').join(', ');
-          await txn.delete(
-            'contacts',
-            where: "sync_status != 'pending' AND id NOT IN ($placeholders)",
-            whereArgs: remoteIds,
-          );
-        }
+        await _pruneMissingIds(
+          txn,
+          'contacts',
+          remoteIds,
+          whereClause: "sync_status != 'pending'",
+        );
       }
     });
   }
@@ -554,7 +576,7 @@ class ChatDatabase implements ChatStore {
     await db.update(
       'contacts',
       {'sync_status': 'synced'},
-      where: 'LOWER(email) = LOWER(?)',
+      where: 'email = ? COLLATE NOCASE',
       whereArgs: [email.trim()],
     );
   }
@@ -631,12 +653,18 @@ class ChatDatabase implements ChatStore {
         ? normalizeTimestampString(rawUpdatedAt)
         : normalizedCreatedAt;
 
+    final rawPeerEmail = room['peer_email']?.toString().trim();
+    final peerEmail = (rawPeerEmail == null || rawPeerEmail.isEmpty)
+        ? null
+        : rawPeerEmail;
+
     final values = <String, dynamic>{
       'name': room['name'],
       'is_group': room['is_group'] ?? 0,
       'last_message': room['last_message'],
       'created_at': normalizedCreatedAt,
       'updated_at': normalizedUpdatedAt,
+      'peer_email': peerEmail,
     };
 
     if (values['name'] == null) {
@@ -695,26 +723,28 @@ class ChatDatabase implements ChatStore {
   Future<void> upsertRooms(
     List<Map<String, dynamic>> rooms, {
     bool pruneMissing = false,
+    Set<int> protectedRoomIds = const {},
   }) async {
     if (rooms.isEmpty && !pruneMissing) return;
     final db = await database;
     await db.transaction((txn) async {
-      final remoteIds = <int>[];
+      final keepIds = <int>{...protectedRoomIds};
       for (final room in rooms) {
         final id = await _upsertRoomTxn(txn, room);
-        remoteIds.add(id);
+        keepIds.add(id);
       }
       if (pruneMissing) {
-        if (remoteIds.isEmpty) {
-          await txn.delete('rooms');
-        } else {
-          final placeholders = List.filled(remoteIds.length, '?').join(', ');
-          await txn.delete(
-            'rooms',
-            where: 'id NOT IN ($placeholders)',
-            whereArgs: remoteIds,
-          );
+        // Never prune rooms that still hold unsent local messages.
+        final pendingRooms = await txn.rawQuery(
+          "SELECT DISTINCT room_id FROM messages WHERE delivery_status != 'sent'",
+        );
+        for (final row in pendingRooms) {
+          final pendingRoomId = parseIntId(row['room_id']);
+          if (pendingRoomId != null) {
+            keepIds.add(pendingRoomId);
+          }
         }
+        await _pruneMissingIds(txn, 'rooms', keepIds);
       }
     });
   }
@@ -825,6 +855,10 @@ class ChatDatabase implements ChatStore {
     }
 
     final normalizedCreatedAt = normalizeTimestampString(message['created_at']);
+    final rawClientId = message['client_message_id']?.toString().trim();
+    final clientMessageId = (rawClientId == null || rawClientId.isEmpty)
+        ? null
+        : rawClientId;
 
     final values = <String, dynamic>{
       'id': id,
@@ -833,13 +867,11 @@ class ChatDatabase implements ChatStore {
       'author': author,
       'content': content,
       'created_at': normalizedCreatedAt,
-      'client_message_id': message['client_message_id'],
+      'client_message_id': clientMessageId,
       'delivery_status': message['delivery_status'] ?? 'sent',
       'retry_count': message['retry_count'] ?? 0,
       'last_error': message['last_error'],
     };
-
-    final clientMessageId = message['client_message_id']?.toString();
 
     // Ensure the referenced room exists so real-time incoming messages
     // never fail a foreign-key constraint before rooms finish syncing.
@@ -931,6 +963,7 @@ class ChatDatabase implements ChatStore {
         retry_count = retry_count + 1,
         last_error = NULL
     WHERE client_message_id = ?
+      AND delivery_status != 'sent'
     ''',
       [clientMessageId],
     );
@@ -947,7 +980,7 @@ class ChatDatabase implements ChatStore {
     return db.update(
       'messages',
       {'delivery_status': status, 'last_error': error},
-      where: 'client_message_id = ?',
+      where: "client_message_id = ? AND delivery_status != 'sent'",
       whereArgs: [clientMessageId],
     );
   }

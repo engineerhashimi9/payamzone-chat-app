@@ -39,31 +39,6 @@ class _PayamzoneAppState extends State<PayamzoneApp>
   final GlobalKey<ScaffoldMessengerState> _scaffoldMessengerKey =
       GlobalKey<ScaffoldMessengerState>();
 
-  void _handleNotificationRoomTap(int roomId) {
-    final navContext = _navigatorKey.currentContext;
-    final navigator = _navigatorKey.currentState;
-    if (navContext == null || navigator == null) return;
-
-    final chatData = navContext.read<ChatData>();
-    if (!chatData.network.isAuthenticated || chatData.activeRoomId == roomId) {
-      return;
-    }
-
-    final matchingRooms = chatData.rooms.where((r) => r['id'] == roomId);
-    final roomName = matchingRooms.isEmpty
-        ? null
-        : matchingRooms.first['name']?.toString();
-
-    navigator.pushNamed(
-      '/chat',
-      arguments: {
-        'net': chatData.network,
-        'room': roomId,
-        if (roomName != null && roomName.isNotEmpty) 'roomName': roomName,
-      },
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return MultiProvider(
@@ -133,7 +108,6 @@ class _PayamzoneAppState extends State<PayamzoneApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    setNotificationTapHandler(_handleNotificationRoomTap);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     updateBackgroundAppVisibility(
       lifecycle == null || lifecycle == AppLifecycleState.resumed,
@@ -153,7 +127,6 @@ class _PayamzoneAppState extends State<PayamzoneApp>
 
   @override
   void dispose() {
-    setNotificationTapHandler(null);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
